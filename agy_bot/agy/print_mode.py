@@ -12,7 +12,7 @@ from telegram import error as tg_error
 from telegram.ext import Application
 from telegram.constants import ChatAction, ParseMode
 
-from agy_bot.config import log, AGY_BIN, PRINT_TIMEOUT
+from agy_bot.config import log, AGY_BIN, PRINT_TIMEOUT, SKIP_PERMISSIONS
 from agy_bot.session import ChatSession
 from agy_bot.rendering.text import strip_ansi, split_text
 from agy_bot.rendering.images import find_involved_images, send_final_response
@@ -37,27 +37,24 @@ def run_stream_print_mode_sync(
         AGY_BIN,
         "--output-format",
         "stream-json",
-        "--dangerously-skip-permissions",
     ]
+
+    if SKIP_PERMISSIONS:
+        cmd.append("--dangerously-skip-permissions")
 
     if session.model:
 
-        cmd += [
-            "--model",
-            session.model,
-        ]
+        cmd.append(f"--model={session.model}")
 
     if session.conversation_id:
 
-        cmd += [
-            "--conversation",
-            session.conversation_id,
-        ]
+        cmd.append(f"--conversation={session.conversation_id}")
 
-    cmd += [
-        "-p",
-        prompt,
-    ]
+    # Pass via --print=... so prompts starting with '-' are never parsed as flags.
+    cmd.append(f"--print={prompt}")
+
+    if session.print_stop_requested:
+        return []
 
     log.info(
         "Starting agy stream-json"

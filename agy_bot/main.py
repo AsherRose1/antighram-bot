@@ -4,7 +4,7 @@ agy_bot/main.py — Application entrypoint.
 Builds the Telegram Application and wires command/callback handlers.
 All handler logic lives in agy_bot/handlers/*, grouped by feature:
 
-    session_cmds.py    /start /new /stop /sleep + text router
+    session_cmds.py    /start /new /stop + text/fallback routers
     workspace.py       /workspaces /pwd /cd /default /set_default
     browse.py          /browse /volumes + br:* callbacks
     shell.py           /sh desktop shell execution
@@ -14,6 +14,8 @@ All handler logic lives in agy_bot/handlers/*, grouped by feature:
     conversations.py   /conversations + resume
     routing.py         callback router + global error handler
 """
+
+import sys
 
 from telegram import BotCommand
 from telegram.request import HTTPXRequest
@@ -26,7 +28,12 @@ from telegram.ext import (
     filters,
 )
 
-from agy_bot.config import log, BOT_TOKEN, get_notification_chat_ids
+from agy_bot.config import (
+    ALLOWED_CHAT_IDS,
+    log,
+    BOT_TOKEN,
+    get_notification_chat_ids,
+)
 from agy_bot.handlers import (
     browse,
     conversations,
@@ -113,6 +120,16 @@ async def post_stop(application: Application) -> None:
 
 
 def main():
+    if not ALLOWED_CHAT_IDS:
+        log.error(
+            "REFUSING TO START: TELEGRAM_ALLOWED_CHAT_IDS is empty, "
+            "unset, or unparseable. The allowlist is fail-closed, so "
+            "the bot would deny everyone; exiting instead of polling. "
+            "Set TELEGRAM_ALLOWED_CHAT_IDS in .env, then: "
+            "systemctl --user reset-failed antighram.service && "
+            "systemctl --user start antighram.service"
+        )
+        sys.exit(1)
 
     request = HTTPXRequest(
         connection_pool_size=100,

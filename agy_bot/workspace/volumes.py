@@ -10,7 +10,7 @@ from typing import List, Optional, Tuple
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from agy_bot.config import log
+from agy_bot.config import log, child_env
 from agy_bot.workspace.browse_token import get_browse_token
 from agy_bot.workspace.resolver import get_default_workspace
 
@@ -77,6 +77,7 @@ def find_system_volumes() -> List[dict]:
             ],
             text=True,
             timeout=5,
+            env=child_env(),
         )
         data = json.loads(out)
 

@@ -11,22 +11,45 @@ from telegram import Update
 from telegram.constants import ChatAction, ParseMode
 from telegram.ext import ContextTypes
 
-from agy_bot.rendering.text import chat_allowed, split_text
+from agy_bot.rendering.text import split_text, update_allowed
 from agy_bot.rendering.images import find_involved_images, send_images
 from agy_bot.workspace.resolver import get_default_workspace
 from agy_bot.session import SESSIONS
+from agy_bot.config import child_env, kill_process_group
 
 IS_WINDOWS = sys.platform == "win32"
+SH_MAX_STREAM_BYTES = 512 * 1024  # 512 KB cap per stream
+
+
+async def _read_bounded(stream, limit: int):
+    """Read up to `limit` bytes while draining the rest to avoid pipe deadlock."""
+    chunks = []
+    total = 0
+    truncated = False
+    while True:
+        data = await stream.read(65536)
+        if not data:
+            break
+        if total < limit:
+            remaining = limit - total
+            if len(data) > remaining:
+                chunks.append(data[:remaining])
+                total = limit
+                truncated = True
+            else:
+                chunks.append(data)
+                total += len(data)
+        else:
+            truncated = True
+    return b"".join(chunks), truncated
 
 
 async def cmd_sh(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
     command = " ".join(context.args or []).strip()

@@ -10,7 +10,7 @@ from typing import Dict, List, Tuple
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from agy_bot.config import AGY_BIN
+from agy_bot.config import AGY_BIN, child_env, kill_process_group, log
 from agy_bot.workspace.resolver import get_default_workspace
 
 

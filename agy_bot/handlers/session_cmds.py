@@ -1,12 +1,13 @@
 """
 agy_bot/handlers/session_cmds.py — Session lifecycle commands.
 
-/start, /new, /stop, /sleep and the plain-text message router.
+/start, /new, /stop, the plain-text message router, and fallback handlers.
 """
 
 import asyncio
 import html
 import os
+import signal
 import sys
 import time
 
@@ -14,14 +15,20 @@ from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
-from agy_bot.config import log
-from agy_bot.session import SESSIONS, ChatSession, teardown_session
-from agy_bot.rendering.text import chat_allowed
+from agy_bot.config import SLEEP_ENABLED, log
+from agy_bot.session import (
+    SESSIONS, ChatSession, teardown_session,
+)
+from agy_bot.rendering.text import chat_allowed, update_allowed
 from agy_bot.workspace.history import remember_workspace
 from agy_bot.workspace.resolver import get_default_workspace, resolve_target_workspace
 from agy_bot.agy.print_mode import handle_print_message
 
 IS_WINDOWS = sys.platform == "win32"
+
+# Keep strong references to background print-mode tasks so Python cannot
+# garbage-collect them mid-run.
+_BACKGROUND_TASKS = set()
 
 
 # ============================================================================
@@ -126,12 +133,16 @@ async def cmd_new(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
     session = SESSIONS.get(chat_id)
+    if session and session.busy:
+        await update.message.reply_text(
+            "⏳ A request is still running. Use /stop first, then /new."
+        )
+        return
     if not session:
         session = ChatSession(
             chat_id=chat_id,
@@ -172,16 +183,11 @@ async def cmd_stop(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
-    session = SESSIONS.pop(
-        chat_id,
-        None,
-    )
+    session = SESSIONS.get(chat_id)
 
     if not session:
 
@@ -206,9 +212,14 @@ async def cmd_sleep(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-    chat_id = update.effective_chat.id
+    chat_id = update_allowed(update)
+    if chat_id is None:
+        return
 
-    if not chat_allowed(chat_id):
+    if not SLEEP_ENABLED:
+        await update.message.reply_text(
+            "💤 /sleep is disabled. Set AGY_ENABLE_SLEEP=1 to enable host suspend."
+        )
         return
 
     await update.message.reply_text(

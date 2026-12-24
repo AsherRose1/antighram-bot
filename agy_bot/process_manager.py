@@ -137,6 +137,9 @@ class ProcessManager:
 
     def _spawn(self) -> subprocess.Popen:
         """Spawn the bot process. Called with ``_lock`` held."""
+        # NOTE: intentionally NOT scrubbed of TELEGRAM_* — this spawns
+        # the bot itself, which needs the token. All other child spawns
+        # in the bot use config.child_env().
         env = os.environ.copy()
 
         if getattr(sys, 'frozen', False):
@@ -191,6 +194,8 @@ class ProcessManager:
                         ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
+                        env={k: v for k, v in os.environ.items()
+                             if not k.startswith("TELEGRAM_")},
                     )
             else:
                 try:

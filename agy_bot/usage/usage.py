@@ -5,11 +5,12 @@ Usage data fetching and display rendering.
 import asyncio
 import html
 import json
+import os
 from typing import Tuple
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from agy_bot.config import AGY_BIN
+from agy_bot.config import AGY_BIN, child_env, kill_process_group
 
 
 def make_progress_bar(

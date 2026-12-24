@@ -2,20 +2,33 @@
 Text utilities: ANSI stripping, text splitting, chat authorization.
 """
 
+import html
 import re
-from typing import List
+from typing import List, Optional
 
 from agy_bot.config import ALLOWED_CHAT_IDS, remember_chat_id
 
 
-def chat_allowed(chat_id: int) -> bool:
-    allowed = (
-        ALLOWED_CHAT_IDS is None
-        or chat_id in ALLOWED_CHAT_IDS
-    )
+def chat_allowed(chat_id: Optional[int], chat_type: Optional[str] = None) -> bool:
+    # Fail-closed: an empty allowlist denies everyone.
+    if chat_id is None:
+        return False
+    if chat_type is not None and chat_type != "private":
+        return False
+    allowed = chat_id in ALLOWED_CHAT_IDS
     if allowed:
         remember_chat_id(chat_id)
     return allowed
+
+
+def update_allowed(update) -> Optional[int]:
+    """Return authorized private chat_id from an Update, or None."""
+    chat = getattr(update, "effective_chat", None)
+    if chat is None:
+        return None
+    if chat_allowed(chat.id, getattr(chat, "type", None)):
+        return chat.id
+    return None
 
 
 def strip_ansi(text: str) -> str:

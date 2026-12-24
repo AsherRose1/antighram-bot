@@ -10,7 +10,7 @@ from telegram.constants import ChatAction, ParseMode
 from telegram.ext import ContextTypes
 
 from agy_bot.session import SESSIONS, ChatSession
-from agy_bot.rendering.text import chat_allowed
+from agy_bot.rendering.text import chat_allowed, update_allowed
 from agy_bot.state import DEFAULT_WORKSPACE
 from agy_bot.models.models import (
     MODELS_CACHE,
@@ -211,13 +211,14 @@ async def on_model_group_callback(
     context: ContextTypes.DEFAULT_TYPE,
 ):
     query = update.callback_query
-    await query.answer()
 
-    chat_id = query.message.chat_id
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None:
+        await query.answer("Not authorized.", show_alert=True)
         return
 
     if not query.data or not query.data.startswith("mgrp:"):
+        await query.answer()
         return
 
     slug = query.data.split(":", 1)[1].strip()
@@ -244,12 +245,13 @@ async def on_model_home_callback(
     context: ContextTypes.DEFAULT_TYPE,
 ):
     query = update.callback_query
-    await query.answer()
 
-    chat_id = query.message.chat_id
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None:
+        await query.answer("Not authorized.", show_alert=True)
         return
 
+    await query.answer()
     groups, order = await fetch_available_models(force=False)
     text, markup = render_model_groups_markup(SESSIONS, chat_id, groups, order)
     try:
@@ -267,11 +269,13 @@ async def on_model_refresh_callback(
     context: ContextTypes.DEFAULT_TYPE,
 ):
     query = update.callback_query
-    await query.answer("Refreshing models list...")
 
-    chat_id = query.message.chat_id
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None:
+        await query.answer("Not authorized.", show_alert=True)
         return
+
+    await query.answer("Refreshing models list...")
 
     groups, order = await fetch_available_models(force=True)
     text, markup = render_model_groups_markup(SESSIONS, chat_id, groups, order)

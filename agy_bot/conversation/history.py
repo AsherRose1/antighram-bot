@@ -56,6 +56,7 @@ def save_conversations(convos: List[dict]) -> None:
         tmp_file = f"{CONVERSATION_HISTORY_FILE}.tmp"
         with open(tmp_file, "w", encoding="utf-8") as f:
             json.dump(convos[:50], f, indent=2, ensure_ascii=False)
+        os.chmod(tmp_file, 0o600)
         os.replace(tmp_file, CONVERSATION_HISTORY_FILE)
     except Exception as e:
         log.warning(f"Failed to save conversations to {CONVERSATION_HISTORY_FILE}: {e}")

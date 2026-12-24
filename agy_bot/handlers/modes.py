@@ -17,8 +17,8 @@ from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from agy_bot.config import log
-from agy_bot.session import SESSIONS, InteractiveState
-from agy_bot.rendering.text import chat_allowed, split_text
+from agy_bot.session import SESSIONS, InteractiveState, teardown_session
+from agy_bot.rendering.text import split_text, update_allowed
 from agy_bot.agy.interactive_mode import (
     spawn_interactive_agy,
     interactive_reader_loop,
@@ -34,10 +34,8 @@ async def cmd_help(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None:
         return
 
     text = (
@@ -102,10 +100,8 @@ async def cmd_interactive(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
     from agy_bot.config import PTY_ROWS, PTY_COLS
@@ -196,10 +192,8 @@ async def cmd_plain(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
     session = SESSIONS.get(
@@ -253,10 +247,8 @@ async def cmd_debug(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
     session = SESSIONS.get(
@@ -303,40 +295,23 @@ async def on_permission_callback(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
     query = update.callback_query
 
-    await query.answer()
+    # Authorize the presser (chat the button was pressed in), never an
+    # ID carried inside callback_data.
+    chat_id = update_allowed(update)
+    if chat_id is None:
+        await query.answer("Not authorized.", show_alert=True)
+        return
 
     try:
-
-        (
-            _,
-            chat_id_str,
-            choice_str,
-        ) = query.data.split(":")
-
-        chat_id = int(
-            chat_id_str
-        )
-
-        choice = int(
-            choice_str
-        )
-
-    except (
-        ValueError,
-        AttributeError,
-    ):
-
+        _, nonce, choice_str = query.data.split(":")
+        choice = int(choice_str)
+    except (ValueError, AttributeError):
+        await query.answer("Invalid permission button.", show_alert=True)
         return
 
-    if not chat_allowed(chat_id):
-        return
-
-    session = SESSIONS.get(
-        chat_id
-    )
+    session = SESSIONS.get(chat_id)
 
     if (
         not session
@@ -344,46 +319,51 @@ async def on_permission_callback(
         or not session.interactive
         or not session.interactive.pending
     ):
-
-        await query.edit_message_text(
-            "This permission request "
-            "is no longer active."
+        await query.answer(
+            "This permission request is no longer active.",
+            show_alert=True,
         )
-
+        try:
+            await query.edit_message_text(
+                "This permission request is no longer active."
+            )
+        except Exception:
+            pass
         return
 
-    pending = (
-        session.interactive.pending
-    )
+    pending = session.interactive.pending
 
-    label = dict(
-        pending.options
-    ).get(
-        choice,
-        str(choice),
-    )
+    # Stale button from an earlier prompt, or an expired prompt.
+    if nonce != pending.nonce or (time.time() - pending.created_at > 600):
+        await query.answer(
+            "This permission request has expired or was superseded.",
+            show_alert=True,
+        )
+        return
+
+    options = dict(pending.options)
+    if choice not in options:
+        await query.answer("Invalid choice.", show_alert=True)
+        return
+
+    label = options[choice]
 
     try:
-
-        session.interactive.child.send(
-            f"{choice}\r"
-        )
-
+        session.interactive.child.send(f"{choice}\r")
         session.interactive.pending = None
-
         session.interactive.dirty = True
-
-        session.interactive.last_data_at = (
-            time.time()
-        )
-
+        session.interactive.last_data_at = time.time()
+        await query.answer()
         await query.edit_message_text(
             f"✅ Selected: {choice}. {label}"
         )
-
     except Exception as exc:
-
-        await query.edit_message_text(
-            "⚠️ Could not send selection:\n"
-            + str(exc)
+        await query.answer(
+            "Could not send selection.", show_alert=True
         )
+        try:
+            await query.edit_message_text(
+                "⚠️ Could not send selection:\n" + str(exc)
+            )
+        except Exception:
+            pass

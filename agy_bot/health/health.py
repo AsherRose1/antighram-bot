@@ -17,11 +17,12 @@ from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from agy_bot.config import (
+    ALLOWED_CHAT_IDS,
     log,
     AGY_BIN,
     BOT_START_TIME,
 )
-from agy_bot.rendering.text import chat_allowed
+from agy_bot.rendering.text import update_allowed
 from agy_bot.session import SESSIONS, ChatSession
 from agy_bot.workspace.resolver import get_default_workspace
 
@@ -151,15 +152,16 @@ async def cmd_health(
     context: ContextTypes.DEFAULT_TYPE,
 ):
     """Handler for /health command."""
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None:
         return
 
     session = SESSIONS.get(chat_id)
     text, markup = build_health_display(session=session)
 
     target_msg = update.effective_message or update.message
+    if not target_msg:
+        return
     await target_msg.reply_text(
         text,
         parse_mode=ParseMode.HTML,
@@ -176,8 +178,8 @@ async def on_health_callback(
     if not query:
         return
 
-    chat_id = update.effective_chat.id
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None:
         await query.answer("Not authorized", show_alert=True)
         return
 

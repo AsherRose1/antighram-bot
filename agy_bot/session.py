@@ -3,6 +3,7 @@ Session state: dataclasses and global SESSIONS registry.
 """
 
 import asyncio
+import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -14,6 +15,10 @@ import pyte
 class PendingPermission:
     action: str
     options: List[Tuple[int, str]]
+    # Random per-prompt token embedded in callback_data; a button from an
+    # earlier prompt cannot answer a later one.
+    nonce: str = field(default_factory=lambda: secrets.token_hex(4))
+    created_at: float = field(default_factory=time.time)
 
 
 @dataclass

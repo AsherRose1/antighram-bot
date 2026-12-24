@@ -6,8 +6,8 @@ and the global error handler.
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from agy_bot.config import log
-from agy_bot.rendering.text import chat_allowed
+from agy_bot.config import log, redact_secrets
+from agy_bot.rendering.text import update_allowed
 from agy_bot.handlers import browse, conversations, models, usage, workspace
 from agy_bot.handlers import modes, session_cmds
 from agy_bot.health.health import cmd_health, on_health_callback
@@ -108,14 +108,22 @@ async def on_help_action_callback(
     query = update.callback_query
     if not query:
         return
-    await query.answer()
 
-    chat_id = update.effective_chat.id
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None:
+        await query.answer("Not authorized.", show_alert=True)
         return
 
     action = query.data.split(":", 1)[1] if ":" in query.data else ""
-    fake_update = Update(update_id=update.update_id, message=query.message)
+    # cmd_models answers the callback itself; answering here too would
+    # be a double-answer. Every other action is a plain command handler.
+    if action != "models":
+        await query.answer()
+    fake_update = Update(
+        update_id=update.update_id,
+        message=query.message,
+        callback_query=query,
+    )
 
     if action == "health":
         await cmd_health(fake_update, context)
@@ -137,14 +145,46 @@ async def on_help_action_callback(
         await session_cmds.cmd_sleep(fake_update, context)
 
 
+def _summarize_update(update: object) -> str:
+    """Return non-sensitive metadata for logging; never include prompt text."""
+    if update is None:
+        return "(none)"
+    uid = getattr(update, "update_id", None)
+    chat = getattr(update, "effective_chat", None)
+    cid = getattr(chat, "id", None)
+    if getattr(update, "callback_query", None) is not None:
+        kind = "callback_query"
+    elif getattr(update, "message", None) is not None:
+        kind = "message"
+    elif getattr(update, "edited_message", None) is not None:
+        kind = "edited_message"
+    else:
+        kind = type(update).__name__
+    return f"update_id={uid} chat_id={cid} type={kind}"
+
+
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE):
     """Handle uncaught errors and suppress verbose traces for transient network hiccups."""
+    import traceback
     from telegram import error as tg_error
 
+    summary = _summarize_update(update)
     err = context.error
     if isinstance(err, (tg_error.NetworkError, tg_error.TimedOut)):
-        log.warning(f"Telegram network transient error: {err}")
+        log.warning(
+            "Telegram network transient error (%s): %s",
+            summary,
+            redact_secrets(str(err)),
+        )
         return
     if isinstance(err, tg_error.BadRequest) and "message is not modified" in str(err).lower():
         return
-    log.error(f"Telegram error in update {update}:", exc_info=err)
+    if err is not None:
+        tb = "".join(traceback.format_exception(type(err), err, err.__traceback__))
+        log.error(
+            "Telegram error (%s):\n%s",
+            summary,
+            redact_secrets(tb),
+        )
+    else:
+        log.error("Telegram error (%s): (no exception)", summary)

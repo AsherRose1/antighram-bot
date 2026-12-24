@@ -15,25 +15,44 @@ from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from agy_bot.session import SESSIONS, ChatSession, teardown_session
-from agy_bot.rendering.text import chat_allowed
+from agy_bot.config import child_env, kill_process_group
+from agy_bot.rendering.text import update_allowed
 from agy_bot.workspace.history import remember_workspace
-from agy_bot.workspace.resolver import get_default_workspace, set_default_workspace
+from agy_bot.workspace.resolver import (
+    get_default_workspace,
+    resolve_target_workspace,
+    set_default_workspace,
+)
 from agy_bot.workspace.browse_token import BROWSE_CACHE
 from agy_bot.workspace.volumes import build_volumes_markup
 from agy_bot.browse.markup import build_browse_markup
 
-# Navigation history for the directory browser (chat_id -> list of paths)
+# Navigation history and last-shown path per chat (never scraped from HTML-stripped text)
 NAV_HISTORY: Dict[int, List[str]] = {}
+NAV_CURRENT: Dict[int, str] = {}
+
+_PAGE_ACTION_RE = re.compile(r"^p(\d+)h([01])$")
+
+
+def _session_switch_notice(old_session) -> str:
+    """Explain if switching workspace detached a conversation or exited interactive mode."""
+    notes = []
+    if old_session:
+        if old_session.conversation_id:
+            notes.append(f"detached conversation <code>{html.escape(old_session.conversation_id[:8])}…</code>")
+        if old_session.mode == "interactive" or old_session.interactive:
+            notes.append("exited interactive mode → print mode")
+    if not notes:
+        return ""
+    return "\nℹ️ <i>" + "; ".join(notes).capitalize() + ".</i>"
 
 
 async def cmd_volumes(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
     text, markup = build_volumes_markup(sessions=SESSIONS, chat_id=chat_id)
@@ -49,10 +68,8 @@ async def cmd_browse(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
     args = context.args or []
@@ -91,38 +108,42 @@ async def on_browse_callback(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
     query = update.callback_query
-    await query.answer()
-
-    if not query.data or not query.data.startswith("br:"):
+    if not query or not query.data or not query.data.startswith("br:"):
+        if query:
+            await query.answer()
         return
 
     parts = query.data.split(":")
     if len(parts) != 3:
+        await query.answer()
         return
 
     action, token = parts[1], parts[2]
-    chat_id = query.message.chat_id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None:
+        await query.answer("Not authorized.", show_alert=True)
         return
 
     # 1. View external storage volumes
     if action == "vols":
+        await query.answer()
         text, markup = build_volumes_markup(sessions=SESSIONS, chat_id=chat_id)
-        await query.edit_message_text(
-            text=text,
-            parse_mode=ParseMode.HTML,
-            reply_markup=markup,
-        )
+        try:
+            await query.edit_message_text(
+                text=text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=markup,
+            )
+        except Exception:
+            pass
         return
 
     path = BROWSE_CACHE.get(token)
 
     if not path:
         await query.answer(
-            "Path reference expired",
+            "This folder button has expired. Run /browse to refresh.",
             show_alert=True,
         )
         return
@@ -141,16 +162,26 @@ async def on_browse_callback(
                 "-b",
                 dev_path,
                 "--no-user-interaction",
+                env=child_env(),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                start_new_session=(os.name == "posix"),
             )
-            stdout, stderr = await proc.communicate()
+            try:
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+            except asyncio.TimeoutError:
+                await kill_process_group(proc)
+                await query.message.reply_text("⏱️ Mount timed out after 30 seconds.")
+                return
+
             out = stdout.decode("utf-8", errors="replace").strip()
+            err = stderr.decode("utf-8", errors="replace").strip()
             mp = None
-            if " at " in out:
+            if proc.returncode == 0 and " at " in out:
                 mp = out.split(" at ", 1)[1].strip().rstrip(".")
 
             if mp and os.path.isdir(mp):
+                NAV_CURRENT[chat_id] = mp
                 text, markup = build_browse_markup(
                     mp,
                     nav_history=NAV_HISTORY,

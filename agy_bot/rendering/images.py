@@ -44,6 +44,16 @@ def find_involved_images(
     seen_canonical = set()
     seen_hashes = set()
 
+    if not workspace:
+        return found_paths
+    workspace_real = os.path.realpath(os.path.abspath(workspace))
+
+    def _is_within_workspace(real_path: str) -> bool:
+        try:
+            return os.path.commonpath([real_path, workspace_real]) == workspace_real
+        except ValueError:
+            return False
+
     def add_if_valid(candidate: str) -> bool:
         if not candidate:
             return False
@@ -64,6 +74,9 @@ def find_involved_images(
                 try:
                     if os.path.getsize(p) > 0:
                         real = os.path.realpath(p)
+                        # Resolve symlinks first, then confine strictly to workspace.
+                        if not _is_within_workspace(real):
+                            return False
                         if real not in seen_canonical:
                             fhash = get_image_file_hash(real)
                             if fhash and fhash in seen_hashes:
@@ -112,15 +125,10 @@ def find_involved_images(
     if found_paths:
         return found_paths
 
-    # 4. Fallback: Check for newly created images on disk (only if nothing was explicitly mentioned in text)
+    # 4. Fallback: Check for newly created images inside the workspace only.
     if started_at is not None:
         threshold = started_at - 3.0
-        dirs_to_check = [workspace]
-
-        if conversation_id:
-            brain_conv_dir = os.path.expanduser(f"~/.gemini/antigravity-ide/brain/{conversation_id}")
-            if os.path.isdir(brain_conv_dir):
-                dirs_to_check.append(brain_conv_dir)
+        dirs_to_check = [workspace_real]
 
         for base_dir in dirs_to_check:
             if not os.path.isdir(base_dir):

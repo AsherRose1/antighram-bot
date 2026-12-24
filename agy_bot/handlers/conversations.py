@@ -1,21 +1,33 @@
 """
-agy_bot/handlers/conversations.py — /conversations list & resume.
+agy_bot/handlers/conversations.py — /conversations list & resume,
+/delete conversation deletion.
 """
 
+import asyncio
 import html
 import os
+import re
+import secrets
+import time
 
-from telegram import Update, error as tg_error
+from telegram import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Update,
+    error as tg_error,
+)
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
-from agy_bot.config import log
-from agy_bot.session import SESSIONS, ChatSession
-from agy_bot.rendering.text import chat_allowed
+from agy_bot.config import AGY_BIN, child_env, kill_process_group, log
+from agy_bot.session import SESSIONS, ChatSession, teardown_session
+from agy_bot.rendering.text import update_allowed
 from agy_bot.workspace.resolver import get_default_workspace
 from agy_bot.conversation.history import (
+    discover_brain_conversations,
     render_conversations_markup,
     load_conversations,
+    save_conversations,
 )
 
 
@@ -23,9 +35,8 @@ async def cmd_conversations(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
     session = SESSIONS.get(chat_id)
@@ -51,8 +62,8 @@ async def on_conversation_callback(
     if not query:
         return
 
-    chat_id = update.effective_chat.id
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None:
         await query.answer("Unauthorized", show_alert=True)
         return
 

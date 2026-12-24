@@ -16,7 +16,8 @@ from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from agy_bot.session import SESSIONS, ChatSession, teardown_session
-from agy_bot.rendering.text import chat_allowed
+from agy_bot.rendering.text import chat_allowed, update_allowed
+from agy_bot.handlers.browse import _session_switch_notice
 from agy_bot.workspace.history import forget_workspace, get_recent_workspaces, remember_workspace
 from agy_bot.workspace.resolver import (
     get_default_workspace,
@@ -31,9 +32,8 @@ async def cmd_workspaces(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
     workspaces = get_recent_workspaces()
@@ -59,7 +59,11 @@ async def on_workspace_callback(
     context: ContextTypes.DEFAULT_TYPE,
 ):
     query = update.callback_query
-    await query.answer()
+
+    chat_id = update_allowed(update)
+    if chat_id is None:
+        await query.answer("Not authorized.", show_alert=True)
+        return
 
     raw = query.data.split(":", 1)[1].strip()
     workspace = None
@@ -172,16 +176,19 @@ async def cmd_cd(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
     args = context.args or []
     target = " ".join(args).strip()
 
     session = SESSIONS.get(chat_id)
+    if session and session.busy:
+        await update.message.reply_text(
+            "⏳ A request is still running. Use /stop first, then /cd."
+        )
+        return
     current_ws = (
         session.workspace
         if session
@@ -306,10 +313,8 @@ async def cmd_set_default(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
     args = context.args or []
