@@ -366,6 +366,7 @@ async def on_model_callback(
         SESSIONS[chat_id] = session
     else:
         session.model = model
+    save_sessions()
 
     if session.mode == "interactive" and session.interactive:
         try:

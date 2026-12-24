@@ -95,6 +95,7 @@ async def cmd_start(
         workspace=workspace,
         model=model,
     )
+    save_sessions()
 
     message = (
         "✅ <b>Session ready</b>\n\n"
@@ -160,6 +161,7 @@ async def cmd_new(
 
     old_conv_id = session.conversation_id
     session.conversation_id = None
+    save_sessions()
 
     text = (
         "✨ <b>New chat started!</b>\n\n"
@@ -364,13 +366,14 @@ async def on_text(
     )
 
     if not session:
-
-        await update.message.reply_text(
-            "No session yet.\n\n"
-            "Use /start first."
+        # Auto-create (e.g. first message after a restart with no
+        # persisted session) instead of demanding /start.
+        session = ChatSession(
+            chat_id=chat_id,
+            workspace=get_default_workspace(),
         )
-
-        return
+        SESSIONS[chat_id] = session
+        save_sessions()
 
     text = (
         update.message.text

@@ -44,7 +44,8 @@ async def cmd_help(
         "• /health — Check service, bot and system health\n\n"
         "<b>Chat &amp; Conversations:</b>\n"
         "• /new (or /newchat) — Start fresh chat &amp; reset context\n"
-        "• /conversations (or /history) — List recent chats &amp; resume\n\n"
+        "• /conversations (or /history) — List recent chats &amp; resume\n"
+        "• /delete <code>[id]</code> — Delete a saved conversation (asks to confirm)\n\n"
         "<b>Workspace &amp; Navigation:</b>\n"
         "• /pwd — Show current &amp; default workspace\n"
         "• /cd <code>&lt;path&gt;</code> — Change current workspace directory\n"
@@ -157,6 +158,7 @@ async def cmd_interactive(
         )
 
         session.mode = "interactive"
+        save_sessions()
 
         session.interactive.reader_task = (
             asyncio.create_task(

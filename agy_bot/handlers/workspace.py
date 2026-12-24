@@ -16,7 +16,7 @@ from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from agy_bot.session import SESSIONS, ChatSession, teardown_session, save_sessions
-from agy_bot.rendering.text import update_allowed, chat_allowed
+from agy_bot.rendering.text import update_allowed
 from agy_bot.handlers.browse import _session_switch_notice
 from agy_bot.workspace.history import forget_workspace, get_recent_workspaces, remember_workspace
 from agy_bot.workspace.resolver import (
@@ -122,25 +122,28 @@ async def on_workspace_callback(
         workspace=workspace,
         model=model,
     )
+    save_sessions()
 
     remember_workspace(workspace)
+    await query.answer()
 
-    await query.edit_message_text(
-        "✅ <b>Workspace switched</b>\n\n"
-        f"📂 <code>{html.escape(workspace)}</code>\n\n"
-        "Mode: <b>PRINT</b>",
-        parse_mode=ParseMode.HTML,
-    )
+    try:
+        await query.edit_message_text(
+            "✅ <b>Workspace switched</b>\n\n"
+            f"📂 <code>{html.escape(workspace)}</code>{notice}\n\n"
+            "Mode: <b>PRINT</b>",
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception:
+        pass
 
 
 async def cmd_pwd(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
     session = SESSIONS.get(chat_id)
@@ -235,6 +238,7 @@ async def cmd_cd(
         workspace=target_path,
         model=model,
     )
+    save_sessions()
     remember_workspace(target_path)
 
     token = get_browse_token(target_path)

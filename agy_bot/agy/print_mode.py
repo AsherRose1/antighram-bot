@@ -508,6 +508,7 @@ async def handle_print_message(
 
         if conversation_id:
             session.conversation_id = conversation_id
+            save_sessions()
             record_conversation(
                 chat_id=session.chat_id,
                 conv_id=conversation_id,

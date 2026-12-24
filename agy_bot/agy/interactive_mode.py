@@ -216,6 +216,7 @@ async def interactive_reader_loop(
 
                 session.interactive = None
                 session.mode = "print"
+                save_sessions()
 
                 return
 

@@ -34,6 +34,7 @@ from agy_bot.config import (
     BOT_TOKEN,
     get_notification_chat_ids,
 )
+from agy_bot.session import load_sessions
 from agy_bot.handlers import (
     browse,
     conversations,
@@ -59,6 +60,7 @@ BOT_COMMANDS = [
     BotCommand("health", "Service & system health diagnostics"),
     BotCommand("new", "Start fresh chat & reset context"),
     BotCommand("conversations", "List recent chats & resume"),
+    BotCommand("delete", "Delete a saved conversation: /delete [id]"),
     BotCommand("pwd", "Show current & default workspace"),
     BotCommand("cd", "Change directory: /cd <path>"),
     BotCommand("default", "View or set permanent default workspace"),
@@ -146,6 +148,8 @@ def main():
         pool_timeout=10.0,
     )
 
+    load_sessions()
+
     app = (
         ApplicationBuilder()
         .token(BOT_TOKEN)
@@ -165,6 +169,7 @@ def main():
     app.add_handler(CommandHandler("newchat", session_cmds.cmd_new))
     app.add_handler(CommandHandler("conversations", conversations.cmd_conversations))
     app.add_handler(CommandHandler("history", conversations.cmd_conversations))
+    app.add_handler(CommandHandler("delete", conversations.cmd_delete))
     app.add_handler(CommandHandler("pwd", workspace.cmd_pwd))
     app.add_handler(CommandHandler("cd", workspace.cmd_cd))
     app.add_handler(CommandHandler("default", workspace.cmd_default))
@@ -182,13 +187,13 @@ def main():
     app.add_handler(CommandHandler("stop", session_cmds.cmd_stop))
     app.add_handler(CommandHandler("sleep", session_cmds.cmd_sleep))
     app.add_handler(CallbackQueryHandler(routing.on_callback))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, session_cmds.on_text))
     app.add_handler(MessageHandler(filters.COMMAND, session_cmds.on_unknown_command))
     app.add_handler(MessageHandler(~filters.TEXT & ~filters.COMMAND, session_cmds.on_unsupported_message))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, session_cmds.on_text))
 
     log.info("Starting Telegram agy bot...")
 
-    app.run_polling()
+    app.run_polling(drop_pending_updates=True, bootstrap_retries=-1)
 
 
 if __name__ == "__main__":
