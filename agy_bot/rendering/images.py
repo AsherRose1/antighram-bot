@@ -3,6 +3,7 @@ Image detection, deduplication, and sending.
 """
 
 import hashlib
+import html
 import os
 import re
 import urllib.parse
@@ -12,7 +13,7 @@ from telegram.ext import Application
 from telegram.constants import ParseMode
 
 from agy_bot.rendering.markdown import markdown_to_html, format_footer
-from agy_bot.rendering.text import split_text
+from agy_bot.rendering.text import split_markdown_chunks, split_text
 
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
@@ -167,12 +168,14 @@ async def send_images(
             continue
 
         basename = os.path.basename(img_path)
+        ext = os.path.splitext(img_path)[1].lower()
         max_retries = 3
+        force_document = ext in (".webp", ".gif")
 
         for attempt in range(max_retries):
             try:
                 size = os.path.getsize(img_path)
-                if size <= 10 * 1024 * 1024:
+                if not force_document and size <= 10 * 1024 * 1024:
                     with open(img_path, "rb") as f:
                         await app.bot.send_photo(
                             chat_id=chat_id,
@@ -180,12 +183,20 @@ async def send_images(
                             caption=basename,
                         )
                 else:
+                    caption = basename if force_document else f"{basename} (full resolution)"
                     with open(img_path, "rb") as f:
                         await app.bot.send_document(
                             chat_id=chat_id,
                             document=f,
-                            caption=f"{basename} (full resolution)",
+                            caption=caption,
                         )
+                break
+            except tg_error.BadRequest as exc:
+                if not force_document:
+                    log.warning("send_photo rejected %s (%s); retrying as document", img_path, exc)
+                    force_document = True
+                    continue
+                log.warning("Could not send image %s as document: %s", img_path, exc)
                 break
             except tg_error.RetryAfter as exc:
                 log.warning("Rate limited sending image %s; sleeping %s s", img_path, exc.retry_after)
@@ -220,7 +231,7 @@ async def send_final_response(
     from agy_bot.rendering.markdown import response_html
     from agy_bot.config import log
 
-    chunks = split_text(
+    chunks = split_markdown_chunks(
         response.strip(),
         3500,
     )
@@ -304,6 +315,14 @@ async def send_final_response(
                 log.error("Telegram plain text send failed: %s", exc)
                 raise
 
+    def _ensure_html_chunks(raw_chunk: str, formatted: str):
+        """Re-split if HTML escaping/markup pushed a chunk past Telegram's 4096 cap."""
+        if len(formatted) <= 4096:
+            return [(formatted, raw_chunk)]
+        from agy_bot.rendering.text import split_html_escaped
+        escaped_parts = split_html_escaped(raw_chunk, max_len=3800)
+        return [(p, html.unescape(p)) for p in escaped_parts]
+
     # Normal case.
     if len(chunks) == 1:
         formatted = response_html(
@@ -319,7 +338,8 @@ async def send_final_response(
                 footer += f" ({duration:.1f}s)"
             raw_with_footer += footer
 
-        await _safe_send(formatted, raw_with_footer)
+        for fmt_part, raw_part in _ensure_html_chunks(raw_with_footer, formatted):
+            await _safe_send(fmt_part, raw_part)
         if images:
             await send_images(app, chat_id, images)
         return
@@ -339,7 +359,8 @@ async def send_final_response(
                 if duration:
                     raw_chunk += f" ({duration:.1f}s)"
 
-        await _safe_send(formatted, raw_chunk)
+        for fmt_part, raw_part in _ensure_html_chunks(raw_chunk, formatted):
+            await _safe_send(fmt_part, raw_part)
 
     if images:
         await send_images(app, chat_id, images)

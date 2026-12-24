@@ -3,6 +3,7 @@ Model group building and markup rendering for the hierarchical model selector.
 """
 
 import html
+import os
 import re
 import time
 import asyncio
@@ -11,6 +12,7 @@ from typing import Dict, List, Tuple
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from agy_bot.config import AGY_BIN, child_env, kill_process_group, log
+from agy_bot.workspace.browse_token import safe_callback_data
 from agy_bot.workspace.resolver import get_default_workspace
 
 
@@ -105,14 +107,34 @@ async def fetch_available_models(
         AGY_BIN,
         "models",
         cwd=workspace,
+        env=child_env(),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        start_new_session=(os.name == "posix"),
     )
-    stdout, stderr = await proc.communicate()
-    output = (
-        stdout.decode("utf-8", errors="replace").strip()
-        or stderr.decode("utf-8", errors="replace").strip()
-    )
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            proc.communicate(), timeout=30.0
+        )
+    except asyncio.TimeoutError:
+        await kill_process_group(proc)
+        log.warning("agy models timed out after 30s")
+        if MODELS_CACHE["groups"]:
+            return MODELS_CACHE["groups"], MODELS_CACHE["group_order"]
+        return {}, []
+
+    if proc.returncode != 0:
+        log.warning(
+            "agy models failed (rc=%s): %s",
+            proc.returncode,
+            stderr.decode("utf-8", errors="replace").strip()[:500],
+        )
+        if MODELS_CACHE["groups"]:
+            return MODELS_CACHE["groups"], MODELS_CACHE["group_order"]
+        return {}, []
+
+    # Never parse stderr as a model list.
+    output = stdout.decode("utf-8", errors="replace").strip()
     if not output:
         return {}, []
 
@@ -166,11 +188,14 @@ def render_model_groups_markup(
         else:
             label = grp["name"]
 
+        cb_data = safe_callback_data("mgrp:", slug)
+        if not cb_data:
+            continue
         buttons.append(
             [
                 InlineKeyboardButton(
                     label,
-                    callback_data=f"mgrp:{slug}",
+                    callback_data=cb_data,
                 )
             ]
         )
@@ -208,11 +233,14 @@ def render_reasoning_markup(
         )
         suffix = " [active]" if is_active else ""
         label = f"{v['label']}{suffix}"
+        cb_data = safe_callback_data("model:", v["id"])
+        if not cb_data:
+            continue
         buttons.append(
             [
                 InlineKeyboardButton(
                     label,
-                    callback_data=f"model:{v['id']}",
+                    callback_data=cb_data,
                 )
             ]
         )

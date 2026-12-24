@@ -2,6 +2,7 @@
 System volume and external drive detection + markup building.
 """
 
+import getpass
 import html
 import json
 import os
@@ -23,10 +24,12 @@ def find_system_volumes() -> List[dict]:
     volumes = []
     seen_paths = set()
 
-    user = os.environ.get("USER", "arun")
+    try:
+        user = os.environ.get("USER") or getpass.getuser()
+    except Exception:
+        user = ""
     candidate_dirs = [
-        f"/run/media/{user}",
-        f"/media/{user}",
+        *( [f"/run/media/{user}", f"/media/{user}"] if user else [] ),
         "/run/media",
         "/media",
         "/mnt",

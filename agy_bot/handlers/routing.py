@@ -19,8 +19,13 @@ async def on_callback(
 ):
 
     query = update.callback_query
+    if not query or not query.data:
+        if query:
+            await query.answer()
+        return
 
-    if not query.data:
+    if update_allowed(update) is None:
+        await query.answer("Not authorized.", show_alert=True)
         return
 
     if query.data.startswith("hact:"):
@@ -99,6 +104,8 @@ async def on_callback(
             context,
         )
         return
+
+    await query.answer("Button action not recognized.", show_alert=True)
 
 
 async def on_help_action_callback(

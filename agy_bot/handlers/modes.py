@@ -17,7 +17,7 @@ from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from agy_bot.config import log
-from agy_bot.session import SESSIONS, InteractiveState, teardown_session
+from agy_bot.session import SESSIONS, InteractiveState, save_sessions, teardown_session
 from agy_bot.rendering.text import split_text, update_allowed
 from agy_bot.agy.interactive_mode import (
     spawn_interactive_agy,
@@ -118,6 +118,12 @@ async def cmd_interactive(
 
         return
 
+    if session.busy:
+        await update.message.reply_text(
+            "⏳ A request is still running. Use /stop first, then /interactive."
+        )
+        return
+
     if session.mode == "interactive":
 
         await update.message.reply_text(
@@ -131,9 +137,8 @@ async def cmd_interactive(
         child = spawn_interactive_agy(
             session.workspace,
             session.model,
-            resume=bool(
-                session.conversation_id
-            ),
+            conversation_id=session.conversation_id,
+            resume=False,
         )
 
         screen = pyte.Screen(
@@ -216,22 +221,12 @@ async def cmd_plain(
 
         return
 
-    state = session.interactive
-
-    if state:
-
-        if state.reader_task:
-            state.reader_task.cancel()
-
-        try:
-            state.child.close(
-                force=True
-            )
-        except Exception:
-            pass
+    if session.interactive:
+        teardown_session(session)
 
     session.interactive = None
     session.mode = "print"
+    save_sessions()
 
     await update.message.reply_text(
         "✅ Back to <b>print mode</b>.",

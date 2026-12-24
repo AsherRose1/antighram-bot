@@ -3,6 +3,3 @@ pywinpty>=2.0.10; sys_platform == "win32"
 python-telegram-bot>=21.0
 pyte>=0.8
 python-dotenv>=1.0
-fastapi>=0.110
-uvicorn[standard]>=0.29
-pydantic>=2.6
