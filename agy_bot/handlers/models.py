@@ -9,7 +9,7 @@ from telegram import Update
 from telegram.constants import ChatAction, ParseMode
 from telegram.ext import ContextTypes
 
-from agy_bot.session import SESSIONS, ChatSession, save_sessions
+from agy_bot.session import SESSIONS, ChatSession, save_sessions, teardown_session
 from agy_bot.rendering.text import update_allowed
 from agy_bot.state import DEFAULT_WORKSPACE
 from agy_bot.models.models import (
@@ -87,10 +87,23 @@ async def cmd_model(
         return
 
     if model.lower() in ("reset", "default", "none", "unset", "off"):
+        # A live interactive child keeps the old model; there is no
+        # "/model <default>" to send it, so close it (mirrors the
+        # conversation-switch path) and let the next session spawn
+        # with the agy default.
+        note = ""
+        if session.interactive or session.mode == "interactive":
+            teardown_session(session)
+            session.interactive = None
+            session.mode = "print"
+            note = (
+                "\nℹ️ Interactive session closed so the default "
+                "applies; run /interactive to resume."
+            )
         session.model = None
         save_sessions()
         await update.message.reply_text(
-            "✅ Model reset to the agy default."
+            "✅ Model reset to the agy default." + note
         )
         return
 
