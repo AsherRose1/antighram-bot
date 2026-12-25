@@ -15,8 +15,8 @@ from telegram.ext import Application
 from telegram.constants import ParseMode
 
 from agy_bot.config import log, AGY_BIN, PTY_ROWS, PTY_COLS, QUIET_SECONDS, POLL_TIMEOUT, child_env
-from agy_bot.session import ChatSession, PendingPermission
-from agy_bot.rendering.text import split_text
+from agy_bot.session import ChatSession, PendingPermission, save_sessions
+from agy_bot.rendering.text import split_html_escaped, split_text
 
 
 def spawn_interactive_agy(
@@ -229,10 +229,15 @@ async def interactive_reader_loop(
                 and idle_for >= QUIET_SECONDS
             ):
 
-                await handle_quiet_screen(
-                    app,
-                    session,
-                )
+                try:
+                    await handle_quiet_screen(
+                        app,
+                        session,
+                    )
+                except Exception:
+                    log.exception(
+                        "Failed to handle quiet screen"
+                    )
 
                 state.dirty = False
 
@@ -346,14 +351,25 @@ async def handle_quiet_screen(
 
     if text:
 
-        for chunk in split_text(
-            text
+        for escaped_chunk in split_html_escaped(
+            text,
+            max_len=3800,
         ):
-
-            await app.bot.send_message(
-                session.chat_id,
-                html.escape(
-                    chunk
-                ),
-                parse_mode=ParseMode.HTML,
-            )
+            try:
+                await app.bot.send_message(
+                    session.chat_id,
+                    escaped_chunk,
+                    parse_mode=ParseMode.HTML,
+                )
+            except Exception as exc:
+                log.warning("HTML send failed in interactive mode (%s); falling back to plain text", exc)
+                for plain_chunk in split_text(text, max_len=3800):
+                    try:
+                        await app.bot.send_message(
+                            session.chat_id,
+                            plain_chunk,
+                            parse_mode=None,
+                        )
+                    except Exception:
+                        log.exception("Plain-text fallback failed in interactive mode")
+                break

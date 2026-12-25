@@ -20,7 +20,7 @@ from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from agy_bot.config import AGY_BIN, child_env, kill_process_group, log
-from agy_bot.session import SESSIONS, ChatSession, teardown_session
+from agy_bot.session import SESSIONS, ChatSession, save_sessions, teardown_session
 from agy_bot.rendering.text import update_allowed
 from agy_bot.workspace.resolver import get_default_workspace
 from agy_bot.conversation.history import (
@@ -76,6 +76,13 @@ async def on_conversation_callback(
         SESSIONS[chat_id] = session
 
     data = query.data
+
+    if session.busy and data != "conv_refresh":
+        await query.answer(
+            "A request is still running. Use /stop first.",
+            show_alert=True,
+        )
+        return
 
     if data == "conv_new":
         if session.conversation_id is None:

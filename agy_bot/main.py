@@ -182,6 +182,8 @@ def main():
     app.add_handler(CommandHandler("stop", session_cmds.cmd_stop))
     app.add_handler(CommandHandler("sleep", session_cmds.cmd_sleep))
     app.add_handler(CallbackQueryHandler(routing.on_callback))
+    app.add_handler(MessageHandler(filters.COMMAND, session_cmds.on_unknown_command))
+    app.add_handler(MessageHandler(~filters.TEXT & ~filters.COMMAND, session_cmds.on_unsupported_message))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, session_cmds.on_text))
 
     log.info("Starting Telegram agy bot...")

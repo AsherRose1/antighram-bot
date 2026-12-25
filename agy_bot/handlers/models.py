@@ -9,8 +9,8 @@ from telegram import Update
 from telegram.constants import ChatAction, ParseMode
 from telegram.ext import ContextTypes
 
-from agy_bot.session import SESSIONS, ChatSession
-from agy_bot.rendering.text import chat_allowed, update_allowed
+from agy_bot.session import SESSIONS, ChatSession, save_sessions, teardown_session
+from agy_bot.rendering.text import update_allowed
 from agy_bot.state import DEFAULT_WORKSPACE
 from agy_bot.models.models import (
     MODELS_CACHE,
@@ -20,14 +20,41 @@ from agy_bot.models.models import (
 )
 
 
+async def validate_model_name(raw_model: str):
+    """Validate a model ID or full display name against `agy models`.
+
+    Returns (canonical_id, None) on success or (None, error_message) on failure.
+    """
+    groups, _order = await fetch_available_models(force=False)
+    valid = {}
+    for grp in groups.values():
+        for v in grp["variants"]:
+            valid[v["id"].lower()] = v["id"]
+            valid[v["full_name"].lower()] = v["id"]
+
+    if not valid:
+        return None, (
+            "⚠️ Could not fetch the model list to validate against; "
+            "model not changed. Try /models first."
+        )
+
+    canonical = valid.get(raw_model.strip().lower())
+    if canonical is None:
+        return None, (
+            f"⚠️ Unknown model: {raw_model}\n"
+            "Use /models to pick from the available list, "
+            "or /model reset for the agy default."
+        )
+    return canonical, None
+
+
 async def cmd_model(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
 
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
     session = SESSIONS.get(
@@ -54,11 +81,40 @@ async def cmd_model(
                 session.model
                 or "(agy default)"
             )
+            + "\nUse /model <name> to set, /model reset for the agy default."
         )
 
         return
 
+    if model.lower() in ("reset", "default", "none", "unset", "off"):
+        # A live interactive child keeps the old model; there is no
+        # "/model <default>" to send it, so close it (mirrors the
+        # conversation-switch path) and let the next session spawn
+        # with the agy default.
+        note = ""
+        if session.interactive or session.mode == "interactive":
+            teardown_session(session)
+            session.interactive = None
+            session.mode = "print"
+            note = (
+                "\nℹ️ Interactive session closed so the default "
+                "applies; run /interactive to resume."
+            )
+        session.model = None
+        save_sessions()
+        await update.message.reply_text(
+            "✅ Model reset to the agy default." + note
+        )
+        return
+
+    canonical, err = await validate_model_name(model)
+    if err:
+        await update.message.reply_text(err)
+        return
+
+    model = canonical
     session.model = model
+    save_sessions()
 
     if (
         session.mode == "interactive"
@@ -87,9 +143,8 @@ async def cmd_models(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None:
         return
 
     # Check if this was called from a callback button (e.g. from /usage)
@@ -229,6 +284,8 @@ async def on_model_group_callback(
         await query.answer("Model family not found. Try refreshing.", show_alert=True)
         return
 
+    await query.answer()
+
     text, markup = render_reasoning_markup(SESSIONS, chat_id, grp)
     try:
         await query.edit_message_text(
@@ -294,16 +351,23 @@ async def on_model_callback(
     context: ContextTypes.DEFAULT_TYPE,
 ):
     query = update.callback_query
-    await query.answer()
+
+    chat_id = update_allowed(update)
+    if chat_id is None:
+        await query.answer("Not authorized.", show_alert=True)
+        return
 
     if not query.data or not query.data.startswith("model:"):
+        await query.answer()
         return
 
-    model = query.data.split(":", 1)[1].strip()
-    chat_id = query.message.chat_id
-
-    if not chat_allowed(chat_id):
+    raw_model = query.data.split(":", 1)[1].strip()
+    canonical, err = await validate_model_name(raw_model)
+    if err:
+        await query.answer("Unknown model — list may be stale. Refresh /models.", show_alert=True)
         return
+    model = canonical
+    await query.answer()
 
     session = SESSIONS.get(chat_id)
     if not session:
@@ -344,4 +408,5 @@ async def on_model_callback(
         except Exception:
             pass
 
-    await query.message.reply_text(f"Model set to: {model}")
+    if query.message:
+        await query.message.reply_text(f"Model set to: {model}")

@@ -15,8 +15,8 @@ from telegram import (
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
-from agy_bot.session import SESSIONS, ChatSession, teardown_session
-from agy_bot.rendering.text import chat_allowed, update_allowed
+from agy_bot.session import SESSIONS, ChatSession, teardown_session, save_sessions
+from agy_bot.rendering.text import update_allowed, chat_allowed
 from agy_bot.handlers.browse import _session_switch_notice
 from agy_bot.workspace.history import forget_workspace, get_recent_workspaces, remember_workspace
 from agy_bot.workspace.resolver import (
@@ -85,22 +85,34 @@ async def on_workspace_callback(
         )
         workspaces = get_recent_workspaces()
         if not workspaces:
-            await query.edit_message_text(
-                "📂 No valid recent workspaces found.\n\n"
-                "Use /start <workspace> or /cd <path> first."
-            )
+            try:
+                await query.edit_message_text(
+                    "📂 No valid recent workspaces found.\n\n"
+                    "Use /start <workspace> or /cd <path> first."
+                )
+            except Exception:
+                pass
             return
 
         text, markup = build_workspace_markup(workspaces)
-        await query.edit_message_text(
-            text,
-            parse_mode=ParseMode.HTML,
-            reply_markup=markup,
-        )
+        try:
+            await query.edit_message_text(
+                text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=markup,
+            )
+        except Exception:
+            pass
         return
 
-    chat_id = query.message.chat_id
     old = SESSIONS.get(chat_id)
+    if old and old.busy:
+        await query.answer(
+            "A request is still running. Use /stop first.",
+            show_alert=True,
+        )
+        return
+    notice = _session_switch_notice(old)
     model = old.model if old else None
 
     teardown_session(old)
@@ -213,6 +225,7 @@ async def cmd_cd(
         )
         return
 
+    notice = _session_switch_notice(session)
     model = session.model if session else None
 
     teardown_session(session)
@@ -240,7 +253,7 @@ async def cmd_cd(
 
     await update.message.reply_text(
         f"✅ <b>Workspace changed</b>\n\n"
-        f"📂 <code>{html.escape(target_path)}</code>\n\n"
+        f"📂 <code>{html.escape(target_path)}</code>{notice}\n\n"
         f"Ready for your prompts or /interactive mode.",
         parse_mode=ParseMode.HTML,
         reply_markup=InlineKeyboardMarkup(buttons),
@@ -251,26 +264,40 @@ async def cmd_default(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
     args = context.args or []
     target = " ".join(args).strip()
+    session = SESSIONS.get(chat_id)
 
     if target:
-        resolved = set_default_workspace(target)
+        base = session.workspace if (session and session.workspace) else os.path.expanduser("~")
+        resolved, attempted = resolve_target_workspace(target, base)
+        if not resolved or not os.path.isdir(resolved):
+            await update.message.reply_text(
+                f"⚠️ Directory does not exist (not created):\n"
+                f"<code>{html.escape(attempted or target)}</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        try:
+            saved = set_default_workspace(resolved)
+        except Exception as exc:
+            await update.message.reply_text(
+                f"⚠️ Could not save default workspace:\n<code>{html.escape(str(exc))}</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
         await update.message.reply_text(
             f"⭐ <b>Default workspace saved!</b>\n\n"
-            f"📂 <code>{html.escape(resolved)}</code>\n\n"
+            f"📂 <code>{html.escape(saved)}</code>\n\n"
             f"All future sessions and fallback commands will use this directory.",
             parse_mode=ParseMode.HTML,
         )
         return
 
-    session = SESSIONS.get(chat_id)
     current_default = get_default_workspace()
     lines = [
         "⭐ <b>Default Workspace Configuration</b>\n",
@@ -332,10 +359,26 @@ async def cmd_set_default(
             )
             return
 
-    resolved = set_default_workspace(target)
+    base = session.workspace if (session and session.workspace) else os.path.expanduser("~")
+    resolved, attempted = resolve_target_workspace(target, base)
+    if not resolved or not os.path.isdir(resolved):
+        await update.message.reply_text(
+            f"⚠️ Directory does not exist (not created):\n"
+            f"<code>{html.escape(attempted or target)}</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    try:
+        saved = set_default_workspace(resolved)
+    except Exception as exc:
+        await update.message.reply_text(
+            f"⚠️ Could not save default workspace:\n<code>{html.escape(str(exc))}</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
     await update.message.reply_text(
         f"⭐ <b>Default workspace saved!</b>\n\n"
-        f"📂 <code>{html.escape(resolved)}</code>\n\n"
+        f"📂 <code>{html.escape(saved)}</code>\n\n"
         f"All future sessions and fallback commands will use this directory.",
         parse_mode=ParseMode.HTML,
     )

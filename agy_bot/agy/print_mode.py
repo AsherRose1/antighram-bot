@@ -3,8 +3,11 @@ Print mode: run agy via stream-json and stream status updates to Telegram.
 """
 
 import asyncio
+from collections import deque
 import html
 import json
+import os
+import signal
 import time
 
 from agy_bot import pty_compat
@@ -12,8 +15,11 @@ from telegram import error as tg_error
 from telegram.ext import Application
 from telegram.constants import ChatAction, ParseMode
 
-from agy_bot.config import log, AGY_BIN, PRINT_TIMEOUT, SKIP_PERMISSIONS
-from agy_bot.session import ChatSession
+from agy_bot.config import (
+    log, AGY_BIN, PRINT_TIMEOUT, PRINT_TOTAL_TIMEOUT,
+    SKIP_PERMISSIONS, child_env,
+)
+from agy_bot.session import ChatSession, save_sessions
 from agy_bot.rendering.text import strip_ansi, split_text
 from agy_bot.rendering.images import find_involved_images, send_final_response
 from agy_bot.agy.status import status_from_event
@@ -67,27 +73,54 @@ def run_stream_print_mode_sync(
         timeout=PRINT_TIMEOUT,
         encoding="utf-8",
         codec_errors="replace",
+        env=child_env(),
     )
 
-    events = []
+    # Expose the child so /stop can kill it mid-run. Do not reset
+    # print_stop_requested here: an early /stop may have fired during spawn.
+    session.print_child = child
+    if session.print_stop_requested:
+        try:
+            child.close(force=True)
+        except Exception:
+            pass
+        if session.print_child is child:
+            session.print_child = None
+        return []
+    deadline = time.monotonic() + PRINT_TOTAL_TIMEOUT
+
+    events = deque(maxlen=200)
+    last_result_event = None
 
     buffer = ""
+    timed_out = False
 
     try:
 
         while True:
 
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                raise TimeoutError(
+                    f"agy exceeded the total time limit of "
+                    f"{PRINT_TOTAL_TIMEOUT} seconds."
+                )
+
             try:
 
                 chunk = child.read_nonblocking(
                     size=65536,
-                    timeout=PRINT_TIMEOUT,
+                    timeout=min(PRINT_TIMEOUT, remaining),
                 )
 
                 if not chunk:
                     continue
 
                 buffer += chunk
+                if len(buffer) > 2 * 1024 * 1024:
+                    # Drop oldest partial line if agy emits unbounded non-newline output.
+                    buffer = buffer[-(1024 * 1024):]
 
                 while "\n" in buffer:
 
@@ -115,6 +148,8 @@ def run_stream_print_mode_sync(
                         events.append(
                             event
                         )
+                        if event.get("event") == "result" or event.get("response") is not None:
+                            last_result_event = event
 
                         if event_callback:
                             event_callback(
@@ -132,7 +167,7 @@ def run_stream_print_mode_sync(
                         )
 
             except pty_compat.TIMEOUT:
-
+                timed_out = True
                 raise
 
             except pty_compat.EOF:
@@ -155,6 +190,8 @@ def run_stream_print_mode_sync(
                 events.append(
                     event
                 )
+                if event.get("event") == "result" or event.get("response") is not None:
+                    last_result_event = event
 
                 if event_callback:
                     event_callback(
@@ -166,6 +203,15 @@ def run_stream_print_mode_sync(
                 if tail and raw_sink is not None:
                     raw_sink.append(tail)
 
+        # Kill the whole process group on timeout/stop so tool subprocesses die too.
+        if (timed_out or session.print_stop_requested) and os.name == "posix":
+            pid = getattr(child, "pid", None)
+            if pid:
+                try:
+                    os.killpg(os.getpgid(pid), signal.SIGKILL if timed_out else signal.SIGTERM)
+                except Exception:
+                    pass
+
         try:
             child.close(
                 force=True
@@ -173,7 +219,13 @@ def run_stream_print_mode_sync(
         except Exception:
             pass
 
-    return events
+        if session.print_child is child:
+            session.print_child = None
+
+    result_list = list(events)
+    if last_result_event is not None and last_result_event not in result_list:
+        result_list.append(last_result_event)
+    return result_list
 
 
 async def handle_print_message(
@@ -230,6 +282,8 @@ async def handle_print_message(
                     delta = step.get("text_delta")
                     if delta:
                         streamed_text += delta
+                        if len(streamed_text) > 2000:
+                            streamed_text = streamed_text[-2000:]
             except asyncio.TimeoutError:
                 pass
 
@@ -289,7 +343,7 @@ async def handle_print_message(
 
         loop = asyncio.get_running_loop()
 
-        raw_lines = []
+        raw_lines = deque(maxlen=20)
 
         events = await loop.run_in_executor(
             None,
@@ -304,6 +358,23 @@ async def handle_print_message(
         await asyncio.sleep(
             0.1
         )
+
+        if session.print_stop_requested:
+            status_task.cancel()
+            try:
+                await status_task
+            except asyncio.CancelledError:
+                pass
+            if status_message:
+                try:
+                    await app.bot.edit_message_text(
+                        chat_id=session.chat_id,
+                        message_id=status_message.message_id,
+                        text="🛑 Stopped.",
+                    )
+                except Exception:
+                    pass
+            return
 
         # ---------------------------------------------------------------
         # Find final result.
@@ -348,7 +419,7 @@ async def handle_print_message(
 
         if not result:
 
-            tail = "\n".join(raw_lines[-10:]).strip()
+            tail = "\n".join(list(raw_lines)[-10:]).strip()
 
             log.warning(
                 "No result event from agy. Non-JSON output tail:\n%s",
@@ -367,6 +438,17 @@ async def handle_print_message(
                     + html.escape(snippet)
                     + "</pre>"
                 )
+            if len(message) > 4000:
+                message = (
+                    "⚠️ agy finished, but no result was returned.\n\n"
+                    "<pre>" + html.escape(tail[-800:]) + "</pre>"
+                )
+
+            status_task.cancel()
+            try:
+                await status_task
+            except asyncio.CancelledError:
+                pass
 
             if status_message:
 
@@ -380,7 +462,37 @@ async def handle_print_message(
                         parse_mode=ParseMode.HTML,
                     )
                 except Exception:
-                    pass
+                    try:
+                        await app.bot.send_message(
+                            chat_id=session.chat_id,
+                            text=message,
+                            parse_mode=ParseMode.HTML,
+                        )
+                    except Exception:
+                        await app.bot.send_message(
+                            chat_id=session.chat_id,
+                            text=(
+                                "⚠️ agy finished, but no result was returned."
+                                + ("\n\n" + tail[-1500:] if tail else "")
+                            )[:3900],
+                            parse_mode=None,
+                        )
+            else:
+                try:
+                    await app.bot.send_message(
+                        chat_id=session.chat_id,
+                        text=message,
+                        parse_mode=ParseMode.HTML,
+                    )
+                except Exception:
+                    await app.bot.send_message(
+                        chat_id=session.chat_id,
+                        text=(
+                            "⚠️ agy finished, but no result was returned."
+                            + ("\n\n" + tail[-1500:] if tail else "")
+                        )[:3900],
+                        parse_mode=None,
+                    )
 
             return
 
@@ -414,6 +526,27 @@ async def handle_print_message(
             )
             or ""
         )
+
+        result_error = result.get("error")
+        if result_error:
+            if isinstance(result_error, dict):
+                err_text = (
+                    result_error.get("message")
+                    or result_error.get("error")
+                    or str(result_error)
+                )
+            else:
+                err_text = str(result_error)
+            err_text = err_text.strip()
+            if err_text:
+                if str(response).strip():
+                    response = (
+                        str(response).rstrip()
+                        + "\n\n⚠️ agy error: "
+                        + err_text
+                    )
+                else:
+                    response = "⚠️ agy error: " + err_text
 
         # ---------------------------------------------------------------
         # Duration.
@@ -545,7 +678,18 @@ async def handle_print_message(
                     disable_web_page_preview=True,
                 )
 
-    except pty_compat.TIMEOUT:
+    except (pty_compat.TIMEOUT, TimeoutError) as exc:
+
+        if session.print_stop_requested:
+            return
+
+        if isinstance(exc, TimeoutError) and str(exc):
+            timeout_text = "⏱ " + str(exc)
+        else:
+            timeout_text = (
+                "⏱ agy produced no output for "
+                f"{PRINT_TIMEOUT} seconds (inactivity timeout)."
+            )
 
         if status_message:
 
@@ -556,10 +700,7 @@ async def handle_print_message(
                     message_id=(
                         status_message.message_id
                     ),
-                    text=(
-                        "⏱ agy timed out after "
-                        f"{PRINT_TIMEOUT} seconds."
-                    ),
+                    text=timeout_text,
                 )
 
             except Exception:
@@ -569,11 +710,13 @@ async def handle_print_message(
 
             await app.bot.send_message(
                 session.chat_id,
-                "⏱ agy timed out after "
-                f"{PRINT_TIMEOUT} seconds.",
+                timeout_text,
             )
 
     except Exception as exc:
+
+        if session.print_stop_requested:
+            return
 
         log.exception(
             "Print-mode request failed"
@@ -615,3 +758,6 @@ async def handle_print_message(
             pass
 
         session.busy = False
+        session.print_child = None
+        session.print_stop_requested = False
+        session.print_task = None

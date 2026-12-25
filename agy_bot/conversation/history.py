@@ -11,11 +11,12 @@ from typing import List, Optional, Tuple
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from agy_bot.config import log
+from agy_bot.config import get_brain_dir, log
+from agy_bot.workspace.browse_token import safe_callback_data
 
 
 CONVERSATION_HISTORY_FILE = os.path.expanduser("~/.antighram-conversations.json")
-BRAIN_DIR = os.path.expanduser("~/.gemini/antigravity-ide/brain")
+BRAIN_DIR = get_brain_dir()
 
 
 def clean_prompt_preview(text: str, max_len: int = 35) -> str:
@@ -205,7 +206,10 @@ def render_conversations_markup(
         else:
             btn_label = f"{prefix}{title_display}"
 
-        buttons.append([InlineKeyboardButton(btn_label, callback_data=f"conv:{c_id}")])
+        cb_data = safe_callback_data("conv:", c_id)
+        if not cb_data:
+            continue
+        buttons.append([InlineKeyboardButton(btn_label, callback_data=cb_data)])
 
     control_row = [
         InlineKeyboardButton("➕ New Chat", callback_data="conv_new"),

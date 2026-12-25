@@ -11,6 +11,7 @@ from typing import Tuple
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from agy_bot.config import AGY_BIN, child_env, kill_process_group
+from agy_bot.rendering.text import split_html_escaped
 
 
 def make_progress_bar(
@@ -46,8 +47,12 @@ def render_usage_display(
             "raw_text",
             "No quota data returned.",
         )
+        escaped_chunks = split_html_escaped(str(raw_text), max_len=3500)
+        escaped = escaped_chunks[0] if escaped_chunks else ""
+        if len(escaped_chunks) > 1:
+            escaped += "\n…"
         lines.append(
-            f"<pre>{html.escape(raw_text)}</pre>"
+            f"<pre>{escaped}</pre>"
         )
     else:
         for group in groups:
@@ -76,10 +81,11 @@ def render_usage_display(
                     "name",
                     "Limit",
                 )
-                frac = b.get(
-                    "remaining_fraction",
-                    0.0,
-                )
+                raw_frac = b.get("remaining_fraction")
+                try:
+                    frac = float(raw_frac) if raw_frac is not None else 0.0
+                except (TypeError, ValueError):
+                    frac = 0.0
                 pct = int(
                     round(frac * 100)
                 )
@@ -163,8 +169,10 @@ async def fetch_usage_data(
         "--output-format",
         "stream-json",
         cwd=workspace,
+        env=child_env(),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        start_new_session=(os.name == "posix"),
     )
 
     try:
@@ -173,7 +181,7 @@ async def fetch_usage_data(
             timeout=30.0,
         )
     except asyncio.TimeoutError:
-        proc.kill()
+        await kill_process_group(proc)
         raise RuntimeError(
             "Timed out querying agy usage"
         )

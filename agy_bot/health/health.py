@@ -47,10 +47,20 @@ def probe_system_health() -> dict:
     now = time.time()
     uptime_sec = max(0.0, now - BOT_START_TIME)
 
-    # Process Memory RSS (Linux maxrss in KB)
+    # Process Memory RSS (prefer current VmRSS on Linux; fall back to peak ru_maxrss)
+    rss_label = "Memory RSS"
+    rss_mb = 0.0
     try:
-        rusage = resource.getrusage(resource.RUSAGE_SELF)
-        rss_mb = round(rusage.ru_maxrss / 1024.0, 1)
+        if os.path.exists("/proc/self/status"):
+            with open("/proc/self/status", "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("VmRSS:"):
+                        rss_mb = round(int(line.split()[1]) / 1024.0, 1)
+                        break
+        if rss_mb == 0.0:
+            rusage = resource.getrusage(resource.RUSAGE_SELF)
+            rss_mb = round(rusage.ru_maxrss / 1024.0, 1)
+            rss_label = "Peak RSS"
     except Exception:
         rss_mb = 0.0
 
@@ -78,9 +88,11 @@ def probe_system_health() -> dict:
         "uptime_sec": uptime_sec,
         "pid": os.getpid(),
         "rss_mb": rss_mb,
+        "rss_label": rss_label,
         "load1": load1,
         "load5": load5,
         "load15": load15,
+        "cpu_count": os.cpu_count() or 1,
         "free_gb": free_gb,
         "total_gb": total_gb,
         "used_pct": used_pct,
@@ -99,7 +111,20 @@ def build_health_display(
     """Build formatted HTML report and inline keyboard markup for /health."""
     sys_health = probe_system_health()
 
-    bot_status_badge = "🟢 <b>HEALTHY</b>"
+    degraded_reasons = []
+    if not sys_health.get("agy_available"):
+        degraded_reasons.append("agy missing")
+    if not ALLOWED_CHAT_IDS:
+        degraded_reasons.append("allowlist empty")
+    if sys_health["total_gb"] > 0 and (sys_health["free_gb"] < 2.0 or sys_health["used_pct"] >= 90.0):
+        degraded_reasons.append("low disk")
+    if sys_health["load1"] > max(2.0, sys_health["cpu_count"] * 2.0):
+        degraded_reasons.append("high load")
+
+    if degraded_reasons:
+        bot_status_badge = f"🟡 <b>DEGRADED</b> ({html.escape(', '.join(degraded_reasons))})"
+    else:
+        bot_status_badge = "🟢 <b>HEALTHY</b>"
     agy_badge = (
         "🟢 <b>AVAILABLE</b>"
         if sys_health.get("agy_available")
@@ -111,7 +136,7 @@ def build_health_display(
         "──────────────────────",
         f"🤖 <b>Bot Service:</b> {bot_status_badge}",
         f"• Uptime: <code>{sys_health['uptime_formatted']}</code> (PID <code>{sys_health['pid']}</code>)",
-        f"• Memory RSS: <code>{sys_health['rss_mb']} MB</code>",
+        f"• {sys_health['rss_label']}: <code>{sys_health['rss_mb']} MB</code>",
         f"• System Load: <code>{sys_health['load1']:.2f}, {sys_health['load5']:.2f}, {sys_health['load15']:.2f}</code>",
         f"• Python: <code>{sys_health['python_version']}</code> on <code>{html.escape(sys_health['platform'])}</code>",
         "",
