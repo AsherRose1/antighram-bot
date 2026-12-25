@@ -564,11 +564,20 @@ async def on_delete_callback(
         )
         cleared = ""
         if session and session.conversation_id == conv_id:
+            # Mirror the conversation-switch path: a live interactive
+            # PTY would otherwise keep running (and re-saving) the
+            # deleted conversation.
+            note = ""
+            if session.interactive or session.mode == "interactive":
+                teardown_session(session)
+                session.interactive = None
+                session.mode = "print"
+                note = " Interactive session closed."
             session.conversation_id = None
             save_sessions()
             cleared = (
                 "\n\nThat was your active conversation; the session is "
-                "cleared and your next message starts fresh."
+                "cleared and your next message starts fresh." + note
             )
 
         try:

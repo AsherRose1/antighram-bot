@@ -221,18 +221,35 @@ async def cmd_stop(
             # at /stop time; never kill a run started after this stop.
             async def _force_kill(child_ref, pgid_ref):
                 await asyncio.sleep(3)
+                # Escalate against the captured process group even if
+                # the leader already died on SIGTERM (or the print
+                # loop cleared print_child): a descendant ignoring
+                # SIGTERM must not survive /stop. The pgid was
+                # captured at /stop time, so this can never target a
+                # run started after this stop.
+                if pgid_ref and os.name == "posix":
+                    try:
+                        if pgid_ref == os.getpgid(0):
+                            return
+                        os.killpg(pgid_ref, 0)
+                    except ProcessLookupError:
+                        return
+                    except PermissionError:
+                        pass  # group exists, just not ours to signal-check
+                    except Exception:
+                        pass
+                    else:
+                        try:
+                            os.killpg(pgid_ref, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        except Exception:
+                            pass
+                        return
                 if session.print_child is not child_ref:
                     return
                 if hasattr(child_ref, "isalive") and not child_ref.isalive():
                     return
-                if pgid_ref and os.name == "posix":
-                    try:
-                        os.killpg(pgid_ref, signal.SIGKILL)
-                        return
-                    except ProcessLookupError:
-                        return
-                    except Exception:
-                        pass
                 try:
                     child_ref.close(force=True)
                 except Exception:
