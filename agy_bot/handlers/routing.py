@@ -98,6 +98,13 @@ async def on_callback(
         )
         return
 
+    if query.data.startswith(("delpick:", "delconf:")):
+        await conversations.on_delete_callback(
+            update,
+            context,
+        )
+        return
+
     if query.data.startswith("conv:") or query.data in ("conv_new", "conv_refresh"):
         await conversations.on_conversation_callback(
             update,

@@ -345,20 +345,29 @@ async def on_browse_callback(
             workspace=path,
             model=model,
         )
+        save_sessions()
         remember_workspace(path)
         await query.answer(
             "Active workspace updated!",
             show_alert=False,
         )
         await query.message.reply_text(
-            f"✅ <b>Active workspace set to:</b>\n<code>{html.escape(path)}</code>\n\n"
+            f"✅ <b>Active workspace set to:</b>\n<code>{html.escape(path)}</code>"
+            f"{notice}\n\n"
             f"Ready! Send any prompt to run print mode, or use /interactive.",
             parse_mode=ParseMode.HTML,
         )
 
     # 6. Set permanent default workspace
     elif action == "def":
-        resolved = set_default_workspace(path)
+        if not os.path.isdir(path):
+            await query.answer("Not a directory.", show_alert=True)
+            return
+        try:
+            resolved = set_default_workspace(path)
+        except Exception as exc:
+            await query.answer(f"Could not save default: {exc}", show_alert=True)
+            return
         await query.answer(
             "Saved as default workspace!",
             show_alert=True,
@@ -391,13 +400,18 @@ async def on_browse_callback(
             workspace=path,
             model=model,
         )
+        save_sessions()
         remember_workspace(path)
         await query.answer(
             "Session initialized!",
             show_alert=False,
         )
         await query.message.reply_text(
-            f"🚀 <b>Antigravity session launched in:</b>\n<code>{html.escape(path)}</code>\n\n"
+            f"🚀 <b>Antigravity session launched in:</b>\n<code>{html.escape(path)}</code>"
+            f"{notice}\n\n"
             f"Ready! Send any prompt to run print mode, or use /interactive.",
             parse_mode=ParseMode.HTML,
         )
+
+    else:
+        await query.answer()
