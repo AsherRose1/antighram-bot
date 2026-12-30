@@ -87,7 +87,8 @@ AGY_BIN=agy
 AGY_DEFAULT_WORKSPACE=$HOME/agy-server-workspace
 AGY_PRINT_TIMEOUT=300
 ENVEOF
-  ok ".env created"
+  chmod 600 "$ENV_FILE"
+  ok ".env created (mode 600)"
 else
   ok ".env already exists — skipping"
 fi

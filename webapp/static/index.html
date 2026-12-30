@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Antighram Dashboard</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="topbar">
+      <div class="topbar-title-wrap">
+        <h1 class="topbar-title">Antighram</h1>
+        <span id="status-pill" class="pill pill-muted">Loading…</span>
+      </div>
+      <button id="btn-refresh-all" class="btn btn-ghost btn-sm" type="button" aria-label="Refresh dashboard">Refresh</button>
+    </header>
+
+    <div id="banner-expired" class="banner banner-danger hidden" role="alert">
+      <strong>Session expired.</strong> Close and reopen the Dashboard from Telegram to refresh authentication.
+    </div>
+    <div id="banner-offline" class="banner banner-warn hidden" role="alert">
+      <strong>Offline.</strong> Showing last received data; controls are disabled until connection returns.
+    </div>
+    <div id="banner-auth" class="banner banner-danger hidden" role="alert">
+      <strong>Unauthorized.</strong> Open this dashboard from Telegram using an allowlisted account.
+    </div>
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <main id="content" class="content">
+      <!-- Main Dashboard View -->
+      <section id="view-home" class="view">
+        <!-- Status / Session -->
+        <article class="card">
+          <div class="card-header">
+            <h2>Session</h2>
+            <span id="session-mode" class="badge">PRINT</span>
+          </div>
+          <div class="kv-list">
+            <div class="kv-row">
+              <span class="kv-label">Workspace</span>
+              <span id="session-workspace" class="kv-value mono">—</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-label">Model</span>
+              <span id="session-model" class="kv-value mono">—</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-label">Conversation</span>
+              <span id="session-conv" class="kv-value mono">—</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-label">Activity</span>
+              <span id="session-busy" class="kv-value">—</span>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="btn-open-workspaces" class="btn btn-secondary mutate-btn" type="button">Workspace</button>
+            <button id="btn-open-models" class="btn btn-secondary mutate-btn" type="button">Model</button>
+            <button id="btn-new-chat" class="btn btn-primary mutate-btn" type="button">New Chat</button>
+          </div>
+        </article>
+
+        <!-- Quota Bars -->
+        <article class="card">
+          <div class="card-header">
+            <h2>Quota</h2>
+            <div class="header-actions">
+              <span id="quota-meta" class="meta-text">—</span>
+              <button id="btn-refresh-quota" class="btn btn-ghost btn-sm mutate-btn" type="button">Refresh</button>
+            </div>
+          </div>
+          <div id="quota-body" class="quota-body">
+            <p class="empty-text">Loading quota…</p>
+          </div>
+        </article>
+
+        <!-- Chat History -->
+        <article class="card">
+          <div class="card-header">
+            <h2>Chat History</h2>
+            <div class="header-actions">
+              <span id="convos-meta" class="meta-text">—</span>
+              <button id="btn-refresh-convos" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+            </div>
+          </div>
+          <div id="convos-body" class="list">
+            <p class="empty-text">Loading chat history…</p>
+          </div>
+          <div id="convos-footer" class="btn-row hidden">
+            <button id="btn-convos-more" class="btn btn-ghost btn-sm history-toggle-btn" type="button">Show more</button>
+          </div>
+        </article>
+
+        <!-- Health -->
+        <article class="card">
+          <div class="card-header">
+            <h2>Health</h2>
+            <span id="health-badge" class="pill pill-muted">—</span>
+          </div>
+          <div id="health-body" class="health-grid">
+            <div class="stat"><span class="stat-label">Uptime</span><span id="h-uptime" class="stat-value">—</span></div>
+            <div class="stat"><span class="stat-label">Memory RSS</span><span id="h-rss" class="stat-value">—</span></div>
+            <div class="stat"><span class="stat-label">Load (1m/5m)</span><span id="h-load" class="stat-value">—</span></div>
+            <div class="stat"><span class="stat-label">Disk Free</span><span id="h-disk" class="stat-value">—</span></div>
+            <div class="stat"><span class="stat-label">agy CLI</span><span id="h-agy" class="stat-value">—</span></div>
+            <div class="stat"><span class="stat-label">Sessions</span><span id="h-sessions" class="stat-value">—</span></div>
+          </div>
+          <p id="health-detail" class="meta-text health-detail">—</p>
+        </article>
+      </section>
+
+      <!-- Workspace Picker Sub-View -->
+      <section id="view-workspaces" class="view hidden">
+        <article class="card">
+          <div class="card-header">
+            <h2>Workspace Picker</h2>
+            <div class="header-actions">
+              <button id="btn-ws-back-home" class="btn btn-ghost btn-sm" type="button">Back</button>
+              <button id="btn-ws-hidden" class="btn btn-ghost btn-sm" type="button">Show .</button>
+            </div>
+          </div>
+          <div class="path-bar">
+            <span id="ws-current-path" class="mono path-text">—</span>
+          </div>
+          <div class="btn-row">
+            <button id="btn-ws-up" class="btn btn-secondary" type="button">Up</button>
+            <button id="btn-ws-select" class="btn btn-primary mutate-btn" type="button">Set Active</button>
+          </div>
+          <h3 class="subhead">Directories</h3>
+          <div id="ws-dirs" class="list">
+            <p class="empty-text">Loading folders…</p>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <h2>Recent Workspaces</h2>
+          </div>
+          <div id="ws-recent" class="list">
+            <p class="empty-text">No recent workspaces.</p>
+          </div>
+        </article>
+      </section>
+
+      <!-- Model Picker Sub-View -->
+      <section id="view-models" class="view hidden">
+        <article class="card">
+          <div class="card-header">
+            <h2>Model Picker</h2>
+            <div class="header-actions">
+              <button id="btn-models-back-home" class="btn btn-ghost btn-sm" type="button">Back</button>
+              <button id="btn-models-refresh" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+            </div>
+          </div>
+          <div class="kv-row">
+            <span class="kv-label">Active model</span>
+            <span id="models-current" class="kv-value mono">—</span>
+          </div>
+          <div class="btn-row">
+            <button id="btn-model-reset" class="btn btn-secondary mutate-btn" type="button">Reset to Default</button>
+          </div>
+          <div id="models-body" class="models-body">
+            <p class="empty-text">Loading models…</p>
+          </div>
+        </article>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

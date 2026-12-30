@@ -16,9 +16,9 @@ from telegram import (
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
-from agy_bot.config import log
-from agy_bot.session import SESSIONS, InteractiveState
-from agy_bot.rendering.text import chat_allowed, split_text
+from agy_bot.config import log, redact_secrets
+from agy_bot.session import SESSIONS, InteractiveState, save_sessions, teardown_session
+from agy_bot.rendering.text import split_text, update_allowed
 from agy_bot.agy.interactive_mode import (
     spawn_interactive_agy,
     interactive_reader_loop,
@@ -34,10 +34,8 @@ async def cmd_help(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None:
         return
 
     text = (
@@ -46,7 +44,8 @@ async def cmd_help(
         "• /health — Check service, bot and system health\n\n"
         "<b>Chat &amp; Conversations:</b>\n"
         "• /new (or /newchat) — Start fresh chat &amp; reset context\n"
-        "• /conversations (or /history) — List recent chats &amp; resume\n\n"
+        "• /conversations (or /history) — List recent chats &amp; resume\n"
+        "• /delete <code>[id]</code> — Delete a saved conversation (asks to confirm)\n\n"
         "<b>Workspace &amp; Navigation:</b>\n"
         "• /pwd — Show current &amp; default workspace\n"
         "• /cd <code>&lt;path&gt;</code> — Change current workspace directory\n"
@@ -60,7 +59,7 @@ async def cmd_help(
         "• /interactive — Live approval mode for agy\n"
         "• /plain — Switch back to print/streaming mode\n"
         "• /stop — Interrupt current command or session\n"
-        "• /sleep — Put laptop to sleep (suspend)\n\n"
+        "\n"
         "<b>Model Management:</b>\n"
         "• /models — List and select models with one click\n"
         "• /model <code>&lt;name&gt;</code> — Set active AI model\n"
@@ -82,7 +81,6 @@ async def cmd_help(
         [
             InlineKeyboardButton("📊 /usage", callback_data="hact:usage"),
             InlineKeyboardButton("🛑 /stop", callback_data="hact:stop"),
-            InlineKeyboardButton("💤 /sleep", callback_data="hact:sleep"),
         ],
     ])
 
@@ -102,10 +100,8 @@ async def cmd_interactive(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
     from agy_bot.config import PTY_ROWS, PTY_COLS
@@ -122,6 +118,12 @@ async def cmd_interactive(
 
         return
 
+    if session.busy:
+        await update.message.reply_text(
+            "⏳ A request is still running. Use /stop first, then /interactive."
+        )
+        return
+
     if session.mode == "interactive":
 
         await update.message.reply_text(
@@ -130,14 +132,14 @@ async def cmd_interactive(
 
         return
 
+    child = None
     try:
 
         child = spawn_interactive_agy(
             session.workspace,
             session.model,
-            resume=bool(
-                session.conversation_id
-            ),
+            conversation_id=session.conversation_id,
+            resume=False,
         )
 
         screen = pyte.Screen(
@@ -156,6 +158,7 @@ async def cmd_interactive(
         )
 
         session.mode = "interactive"
+        save_sessions()
 
         session.interactive.reader_task = (
             asyncio.create_task(
@@ -178,13 +181,24 @@ async def cmd_interactive(
 
     except Exception as exc:
 
+        if child is not None and (session.interactive is None or session.interactive.child is child):
+            if session.interactive is not None and session.interactive.child is child:
+                teardown_session(session)
+            else:
+                try:
+                    child.close(force=True)
+                except Exception:
+                    pass
+            session.interactive = None
+            session.mode = "print"
+
         log.exception(
             "Could not start interactive mode"
         )
 
         await update.message.reply_text(
             "⚠️ Could not start interactive mode:\n"
-            + str(exc)
+            + redact_secrets(str(exc))
         )
 
 
@@ -196,10 +210,8 @@ async def cmd_plain(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
     session = SESSIONS.get(
@@ -222,22 +234,12 @@ async def cmd_plain(
 
         return
 
-    state = session.interactive
-
-    if state:
-
-        if state.reader_task:
-            state.reader_task.cancel()
-
-        try:
-            state.child.close(
-                force=True
-            )
-        except Exception:
-            pass
+    if session.interactive:
+        teardown_session(session)
 
     session.interactive = None
     session.mode = "print"
+    save_sessions()
 
     await update.message.reply_text(
         "✅ Back to <b>print mode</b>.",
@@ -253,10 +255,8 @@ async def cmd_debug(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
-    chat_id = update.effective_chat.id
-
-    if not chat_allowed(chat_id):
+    chat_id = update_allowed(update)
+    if chat_id is None or not update.message:
         return
 
     session = SESSIONS.get(
@@ -303,40 +303,23 @@ async def on_permission_callback(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-
     query = update.callback_query
 
-    await query.answer()
+    # Authorize the presser (chat the button was pressed in), never an
+    # ID carried inside callback_data.
+    chat_id = update_allowed(update)
+    if chat_id is None:
+        await query.answer("Not authorized.", show_alert=True)
+        return
 
     try:
-
-        (
-            _,
-            chat_id_str,
-            choice_str,
-        ) = query.data.split(":")
-
-        chat_id = int(
-            chat_id_str
-        )
-
-        choice = int(
-            choice_str
-        )
-
-    except (
-        ValueError,
-        AttributeError,
-    ):
-
+        _, nonce, choice_str = query.data.split(":")
+        choice = int(choice_str)
+    except (ValueError, AttributeError):
+        await query.answer("Invalid permission button.", show_alert=True)
         return
 
-    if not chat_allowed(chat_id):
-        return
-
-    session = SESSIONS.get(
-        chat_id
-    )
+    session = SESSIONS.get(chat_id)
 
     if (
         not session
@@ -344,46 +327,51 @@ async def on_permission_callback(
         or not session.interactive
         or not session.interactive.pending
     ):
-
-        await query.edit_message_text(
-            "This permission request "
-            "is no longer active."
+        await query.answer(
+            "This permission request is no longer active.",
+            show_alert=True,
         )
-
+        try:
+            await query.edit_message_text(
+                "This permission request is no longer active."
+            )
+        except Exception:
+            pass
         return
 
-    pending = (
-        session.interactive.pending
-    )
+    pending = session.interactive.pending
 
-    label = dict(
-        pending.options
-    ).get(
-        choice,
-        str(choice),
-    )
+    # Stale button from an earlier prompt, or an expired prompt.
+    if nonce != pending.nonce or (time.time() - pending.created_at > 600):
+        await query.answer(
+            "This permission request has expired or was superseded.",
+            show_alert=True,
+        )
+        return
+
+    options = dict(pending.options)
+    if choice not in options:
+        await query.answer("Invalid choice.", show_alert=True)
+        return
+
+    label = options[choice]
 
     try:
-
-        session.interactive.child.send(
-            f"{choice}\r"
-        )
-
+        session.interactive.child.send(f"{choice}\r")
         session.interactive.pending = None
-
         session.interactive.dirty = True
-
-        session.interactive.last_data_at = (
-            time.time()
-        )
-
+        session.interactive.last_data_at = time.time()
+        await query.answer()
         await query.edit_message_text(
             f"✅ Selected: {choice}. {label}"
         )
-
     except Exception as exc:
-
-        await query.edit_message_text(
-            "⚠️ Could not send selection:\n"
-            + str(exc)
+        await query.answer(
+            "Could not send selection.", show_alert=True
         )
+        try:
+            await query.edit_message_text(
+                "⚠️ Could not send selection:\n" + redact_secrets(str(exc))
+            )
+        except Exception:
+            pass

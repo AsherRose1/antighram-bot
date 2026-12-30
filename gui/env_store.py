@@ -2,6 +2,8 @@
 gui/env_store.py — Read/write access to the user's .env config file.
 """
 
+import os
+
 from dotenv import dotenv_values, set_key
 
 from gui.paths import ENV_FILE
@@ -19,10 +21,13 @@ def read_env() -> dict[str, str]:
 def write_env(key: str, value: str) -> None:
     """Write / update a single key in the .env file."""
     ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
-    # Ensure the file exists
+    # Ensure the file exists with owner-only permissions on POSIX
     if not ENV_FILE.exists():
-        ENV_FILE.write_text("", encoding="utf-8")
+        fd = os.open(str(ENV_FILE), os.O_CREAT | os.O_WRONLY, 0o600)
+        os.close(fd)
     set_key(str(ENV_FILE), key, value, quote_mode="never")
+    if os.name == "posix":
+        os.chmod(ENV_FILE, 0o600)
 
 
 def write_env_all(data: dict[str, str]) -> None:

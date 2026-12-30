@@ -14,31 +14,27 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application
 from telegram.constants import ParseMode
 
-from agy_bot.config import log, AGY_BIN, PTY_ROWS, PTY_COLS, QUIET_SECONDS, POLL_TIMEOUT
-from agy_bot.session import ChatSession, PendingPermission
-from agy_bot.rendering.text import split_text
+from agy_bot.config import log, AGY_BIN, PTY_ROWS, PTY_COLS, QUIET_SECONDS, POLL_TIMEOUT, child_env
+from agy_bot.session import ChatSession, PendingPermission, save_sessions
+from agy_bot.rendering.text import split_html_escaped, split_text
 
 
 def spawn_interactive_agy(
     workspace: str,
     model: Optional[str],
-    resume: bool,
+    resume: bool = False,
+    conversation_id: Optional[str] = None,
 ):
 
     args = []
 
     if model:
+        args.append(f"--model={model}")
 
-        args += [
-            "--model",
-            model,
-        ]
-
-    if resume:
-
-        args += [
-            "--continue",
-        ]
+    if conversation_id:
+        args.append(f"--conversation={conversation_id}")
+    elif resume:
+        args.append("--continue")
 
     return pty_compat.spawn(
         AGY_BIN,
@@ -51,6 +47,7 @@ def spawn_interactive_agy(
             PTY_ROWS,
             PTY_COLS,
         ),
+        env=child_env(),
     )
 
 
@@ -92,57 +89,74 @@ def find_new_lines(
     return current[common:]
 
 
+_PROCEED_LINE_RE = re.compile(
+    r"^[\s│┃╭╮╰╯┌┐└┘├┤─►▸>●•*?-]*Do you want to proceed\?\s*$",
+    re.IGNORECASE,
+)
+_REQUESTING_LINE_RE = re.compile(
+    r"^[\s│┃╭╮╰╯┌┐└┘├┤─►▸>●•*?-]*Requesting permission for:\s*(.+)$",
+    re.IGNORECASE,
+)
+_OPTION_LINE_RE = re.compile(r"^\s*[│┃]?\s*[>►▸]?\s*(\d+)\.\s+(.*\S)\s*$")
+
+
 def parse_permission_prompt(
     lines: List[str],
 ) -> Optional[PendingPermission]:
+    # Active prompts render at the bottom of the screen; ignore scrollback.
+    tail_start = max(0, len(lines) - 25)
+    proceed_lines = [
+        i for i in range(tail_start, len(lines))
+        if _PROCEED_LINE_RE.match(lines[i])
+    ]
 
-    joined = "\n".join(
-        lines
-    )
-
-    if not re.search(
-        r"Do you want to proceed\?",
-        joined,
-        re.IGNORECASE,
-    ):
-
+    if not proceed_lines:
         return None
 
-    action = (
-        "unknown action"
-    )
+    proceed_idx = proceed_lines[-1]
 
-    match = re.search(
-        r"Requesting permission for:\s*(.+)",
-        joined,
-        re.IGNORECASE,
-    )
-
-    if match:
-        action = match.group(1).strip()
-
-    options = []
-
-    for line in lines:
-
-        match = re.match(
-            r"^\s*[>\s]?\s*(\d+)\.\s+(.*\S)\s*$",
-            line,
-        )
-
+    # Require a "Requesting permission for:" label immediately above this
+    # prompt (last match in a bounded window), never from earlier screen text.
+    label_start = max(0, proceed_idx - 15)
+    action = None
+    for line in reversed(lines[label_start:proceed_idx]):
+        match = _REQUESTING_LINE_RE.match(line)
         if match:
+            action = match.group(1).strip()[:500]
+            break
 
-            options.append(
-                (
-                    int(
-                        match.group(1)
-                    ),
-                    match.group(2).strip(),
-                )
-            )
-
-    if not options:
+    if not action:
         return None
+
+    # Parse only contiguous numbered options right below the prompt line.
+    options = []
+    seen = set()
+    started = False
+
+    for line in lines[proceed_idx + 1:]:
+        if not line.strip():
+            if started:
+                break
+            continue
+
+        match = _OPTION_LINE_RE.match(line)
+        if not match:
+            break
+
+        started = True
+        number = int(match.group(1))
+        label = match.group(2).strip()
+
+        if not (1 <= number <= 9) or number in seen or not label:
+            break
+
+        seen.add(number)
+        options.append((number, label[:200]))
+
+    if len(options) < 2 or len(options) > 9:
+        return None
+
+    options.sort()
 
     return PendingPermission(
         action=action,
@@ -202,6 +216,7 @@ async def interactive_reader_loop(
 
                 session.interactive = None
                 session.mode = "print"
+                save_sessions()
 
                 return
 
@@ -215,10 +230,15 @@ async def interactive_reader_loop(
                 and idle_for >= QUIET_SECONDS
             ):
 
-                await handle_quiet_screen(
-                    app,
-                    session,
-                )
+                try:
+                    await handle_quiet_screen(
+                        app,
+                        session,
+                    )
+                except Exception:
+                    log.exception(
+                        "Failed to handle quiet screen"
+                    )
 
                 state.dirty = False
 
@@ -250,9 +270,10 @@ async def handle_quiet_screen(
         current_lines
     )
 
-    if (
-        permission
-        and state.pending is None
+    if permission and (
+        state.pending is None
+        or state.pending.action != permission.action
+        or state.pending.options != permission.options
     ):
 
         state.pending = permission
@@ -269,28 +290,33 @@ async def handle_quiet_screen(
                         f"{number}. {label[:50]}",
                         callback_data=(
                             f"perm:"
-                            f"{session.chat_id}:"
+                            f"{permission.nonce}:"
                             f"{number}"
                         ),
                     )
                 ]
             )
 
-        await app.bot.send_message(
-            session.chat_id,
-            (
-                "🔐 <b>agy wants to:</b>\n\n"
-                + html.escape(
-                    permission.action
-                )
-                + "\n\n"
-                "Choose an option:"
-            ),
-            parse_mode=ParseMode.HTML,
-            reply_markup=InlineKeyboardMarkup(
-                buttons
-            ),
-        )
+        try:
+            await app.bot.send_message(
+                session.chat_id,
+                (
+                    "🔐 <b>agy wants to:</b>\n\n"
+                    + html.escape(
+                        permission.action
+                    )
+                    + "\n\n"
+                    "Choose an option:"
+                ),
+                parse_mode=ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup(
+                    buttons
+                ),
+            )
+        except Exception:
+            log.exception("Failed to send permission prompt")
+            state.pending = None
+            return
 
         state.last_display_lines = (
             current_lines
@@ -326,14 +352,25 @@ async def handle_quiet_screen(
 
     if text:
 
-        for chunk in split_text(
-            text
+        for escaped_chunk in split_html_escaped(
+            text,
+            max_len=3800,
         ):
-
-            await app.bot.send_message(
-                session.chat_id,
-                html.escape(
-                    chunk
-                ),
-                parse_mode=ParseMode.HTML,
-            )
+            try:
+                await app.bot.send_message(
+                    session.chat_id,
+                    escaped_chunk,
+                    parse_mode=ParseMode.HTML,
+                )
+            except Exception as exc:
+                log.warning("HTML send failed in interactive mode (%s); falling back to plain text", exc)
+                for plain_chunk in split_text(text, max_len=3800):
+                    try:
+                        await app.bot.send_message(
+                            session.chat_id,
+                            plain_chunk,
+                            parse_mode=None,
+                        )
+                    except Exception:
+                        log.exception("Plain-text fallback failed in interactive mode")
+                break

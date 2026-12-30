@@ -25,7 +25,6 @@ from typing import Callable, Deque, Optional
 
 LOG_BUFFER_SIZE = 600          # max lines kept in memory
 GRACEFUL_STOP_SECS = 4.0       # seconds before SIGKILL on Linux
-POLL_INTERVAL = 0.1            # seconds between stdout reads
 STARTUP_EMIT_DELAY = 0.2       # seconds to wait before declaring "started"
 
 IS_WINDOWS = sys.platform == "win32"
@@ -137,6 +136,9 @@ class ProcessManager:
 
     def _spawn(self) -> subprocess.Popen:
         """Spawn the bot process. Called with ``_lock`` held."""
+        # NOTE: intentionally NOT scrubbed of TELEGRAM_* — this spawns
+        # the bot itself, which needs the token. All other child spawns
+        # in the bot use config.child_env().
         env = os.environ.copy()
 
         if getattr(sys, 'frozen', False):
@@ -191,6 +193,8 @@ class ProcessManager:
                         ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
+                        env={k: v for k, v in os.environ.items()
+                             if not k.startswith("TELEGRAM_")},
                     )
             else:
                 try:

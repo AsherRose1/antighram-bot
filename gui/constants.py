@@ -15,7 +15,6 @@ REFRESH_MS = 1500                         # status + log refresh interval
 # ── Palette ────────────────────────────────────────────────────────────────
 COLOR_GREEN      = "#22C55E"
 COLOR_RED        = "#EF4444"
-COLOR_AMBER      = "#F59E0B"
 COLOR_BG_DARK    = "#111318"
 COLOR_SURFACE    = "#1C1F26"
 COLOR_BORDER     = "#2A2D35"

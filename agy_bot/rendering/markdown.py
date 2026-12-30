@@ -167,6 +167,30 @@ def markdown_to_html(
     )
 
     # ------------------------------------------------------------------
+    # Protect bare URLs so underscores/asterisks inside URLs survive.
+    # ------------------------------------------------------------------
+
+    def bare_url(
+        match,
+    ):
+
+        raw_url = match.group(0)
+        trailing = ""
+        while raw_url and raw_url[-1] in ".,;:!?)":
+            trailing = raw_url[-1] + trailing
+            raw_url = raw_url[:-1]
+        if not raw_url:
+            return match.group(0)
+        escaped_url = html.escape(raw_url, quote=True)
+        return put_placeholder(escaped_url) + trailing
+
+    text = re.sub(
+        r"https?://[^\s<>]+",
+        bare_url,
+        text,
+    )
+
+    # ------------------------------------------------------------------
     # Escape the remaining raw text.
     # ------------------------------------------------------------------
 
@@ -197,17 +221,18 @@ def markdown_to_html(
     )
 
     # ------------------------------------------------------------------
-    # Italic
+    # Italic (word-boundary only so foo_bar_baz is preserved; never cross
+    # bold tags emitted above so Telegram HTML stays properly nested).
     # ------------------------------------------------------------------
 
     text = re.sub(
-        r"(?<!\*)\*([^*\n]+)\*(?!\*)",
+        r"(?<![\w*])\*([^*\n<>]+)\*(?![\w*])",
         r"<i>\1</i>",
         text,
     )
 
     text = re.sub(
-        r"(?<!_)_([^_\n]+)_(?!_)",
+        r"(?<![\w_])_([^_\n<>]+)_(?![\w_])",
         r"<i>\1</i>",
         text,
     )

@@ -6,12 +6,12 @@
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Telegram Bot API](https://img.shields.io/badge/Telegram%20Bot%20API-v21+-blue?logo=telegram)](https://core.telegram.org/bots/api)
+[![Telegram Bot API](https://img.shields.io/badge/Telegram%20Bot%20API-v22+-blue?logo=telegram)](https://core.telegram.org/bots/api)
 [![Antigravity CLI](https://img.shields.io/badge/Antigravity-CLI%20Compatible-green)](https://github.com/google-deepmind)
 
 A powerful, feature-rich Telegram bridge and remote-control interface for **Google DeepMind's Antigravity CLI (`agy`)**. 
 
-Control your local AI coding agent directly from your phone or any device with Telegram. Run coding prompts, browse and switch project workspaces, approve interactive terminal permissions with one tap, track AI model quotas with live progress bars, execute shell commands, and receive generated image artifacts—all without opening ports or configuring network port forwarding.
+Control your local AI coding agent directly from your phone or any device with Telegram. Run coding prompts, forward photos/documents, browse and switch project workspaces, approve interactive terminal permissions with one tap, track AI model quotas with live progress bars, query status via inline mode, open the Mini App dashboard, execute shell commands, and receive generated image and document artifacts—all without opening ports or configuring network port forwarding.
 
 ---
 
@@ -24,7 +24,7 @@ Control your local AI coding agent directly from your phone or any device with T
   - [Visual Directory Browser & Volume Mounts](#visual-directory-browser--volume-mounts)
   - [Workspace & Conversation Persistence](#workspace--conversation-persistence)
   - [Interactive Model Selection & Live Quotas](#interactive-model-selection--live-quotas)
-  - [Remote Shell & System Power Controls](#remote-shell--system-power-controls)
+  - [Remote Shell & System Controls](#remote-shell--system-controls)
   - [Security & Access Control](#security--access-control)
 - [Project Architecture](#project-architecture)
 - [Prerequisites](#prerequisites)
@@ -56,15 +56,11 @@ Traditional approaches like web servers or SSH require public IP addresses, dyna
 ### Dual Execution Modes
 
 1. **Print / Streaming Mode (`/plain`) [Default]**
-   - Runs `agy` via `--output-format stream-json`.
-   - **Live Progress Updates**: Provides real-time status messages showing exactly what tool `agy` is running:
-     - ⚡ `Running: git status`
-     - 📖 `Reading: config.py`
-     - ✏️ `Editing: main.py`
-     - 🔍 `Searching: query`
-   - **Streaming Quote Preview**: Displays a live, collapsible blockquote preview of the streamed response text as it is generated.
-   - **Rate-Limited Edits**: Throttles Telegram message updates to 1.0-second intervals to avoid Telegram API rate limits.
-   - **Clean Teardown**: Automatically cleans up temporary status messages when the final response is delivered.
+   - Runs `agy` via `--output-format stream-json` (passes `--dangerously-skip-permissions` by default; set `AGY_SKIP_PERMISSIONS=0` to opt out).
+   - **Live Progress via Native Draft Streaming**: Uses Telegram `sendRichMessageDraft` (`<tg-thinking>` block) with status, elapsed seconds, and streamed preview; falls back to `sendMessageDraft` (native "Thinking..." placeholder + throttled updates), and finally to an edited message bubble only if draft streaming fails.
+   - **Native Stop Integration**: Passes `can_stop=True` / `keep_on_stop=False` and handles `stopped_message_generation` updates via the same stop/SIGKILL path as `/stop`.
+   - **Rate-Limited Updates**: Throttles updates (3.0s idle / 1.5s minimum interval / 20s keepalive) with `RetryAfter` backoff.
+   - **Clean Teardown**: Stops draft updates (or deletes a fallback bubble) before sending the final response.
 
 2. **Interactive PTY Mode (`/interactive`)**
    - Runs `agy` in full interactive mode inside an emulated pseudo-terminal (`pexpect` + `pyte` on POSIX, ConPTY via `pywinpty` + `pyte` on Windows).
@@ -79,7 +75,8 @@ Traditional approaches like web servers or SSH require public IP addresses, dyna
 - **Telegram-Safe Markdown Parsing**: Converts LLM markdown (fenced code blocks with language labels, inline code, bold, italics, bullets, links) into sanitized Telegram HTML.
 - **Plain Text Fallback**: If Telegram rejects malformed HTML markup, the bot automatically falls back to raw plain text delivery, ensuring you never miss a response.
 - **Automatic Message Splitting**: Long responses exceeding Telegram's 4096-character limit are automatically chunked cleanly without breaking formatting.
-- **Artifact & Image Auto-Detection**: Automatically detects generated or modified images (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`) in the workspace or conversation brain directory, deduplicates them by MD5 content hash, and sends them directly to your chat as photos or uncompressed documents.
+- **Artifact Auto-Detection (Images & Documents)**: Automatically detects generated or referenced images (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`) and documents (`.apk`, `.aab`, `.zip`, `.pdf`, `.txt`, `.md`, `.csv`, `.json`, `.xml`, `.html`, `.svg`, `.epub`, `.docx`, `.xlsx`, `.pptx`, etc.) strictly inside the active workspace after symlink resolution, rejects sensitive paths/secret content, enforces Telegram's 50 MB document limit, deduplicates by MD5 content hash, and sends them as photos or documents.
+- **Inbound Photo & Document Forwarding**: Accepts photos (largest resolution) and documents from allowlisted private chats, stream-downloads them into `<workspace>/.antighram-inbox` (directory `0700`, unique files `0600`, max 50 MB), rejects sensitive filenames and secret file content, cleans up partial files on error, and forwards only the saved absolute path and caption/prompt to `agy`.
 - **Execution Footer**: Displays the active AI model and execution duration in seconds on every completed run.
 
 ---
@@ -105,10 +102,11 @@ Traditional approaches like web servers or SSH require public IP addresses, dyna
   - View or permanently save your default workspace across restarts in `~/.antighram-config.json`.
 - **Recent Workspaces (`/workspaces`)**:
   - View and switch between your most recently used workspaces with quick-select buttons.
-- **Conversation Resumption (`/conversations` or `/history`)**:
+- **Conversation Resumption & Deletion (`/conversations` or `/history`, `/delete`)**:
   - Lists past conversations with prompt previews, timestamps, and workspace badges.
-  - One-click buttons to resume previous conversations (`--continue` or `--conversation <id>`).
-  - Automatically scans local Antigravity brain transcript logs (`~/.gemini/antigravity-ide/brain/`) to discover historical sessions on disk.
+  - One-click buttons to resume previous conversations (`--conversation <id>`).
+  - `/delete [id-or-prefix]` permanently removes a saved conversation via `agy conversations clean` behind a one-time expiring confirmation nonce.
+  - Automatically scans the local Antigravity brain directory (`AGY_BRAIN_DIR`, preferring `~/.gemini/antigravity-cli/brain` over `~/.gemini/antigravity-ide/brain`) to discover historical sessions on disk.
 - **Context Reset (`/new` or `/newchat`)**:
   - Resets conversation context and starts a fresh thread immediately.
 
@@ -127,27 +125,34 @@ Traditional approaches like web servers or SSH require public IP addresses, dyna
 
 ---
 
-### Remote Shell & System Power Controls
+### Remote Shell & System Controls
 
 - **Desktop Shell Execution (`/sh <cmd>`)**:
   - Run terminal commands (e.g., `/sh git status`, `/sh docker ps`, `/sh npm test`) directly inside your active workspace.
-  - Enforces a 60-second execution timeout and provides clean, monospaced output formatting.
+  - Enforces a 60-second execution timeout (process-group kill) and 512 KB output cap per stream.
+- **Health Diagnostics (`/health`)**:
+  - Reports bot uptime, PID, memory RSS, load average, disk free space, `agy` binary availability, and active session status.
+- **Inline Mode (`@bot <query>`)**:
+  - Allowlist-gated (`is_personal=True`, `cache_time=0`) quota, session, and health cards, plus a guarded "Ask agy" prompt when inline feedback is enabled in `@BotFather`.
+- **Telegram Mini App Dashboard (`/dashboard`)**:
+  - Optional in-process `aiohttp` server (`WEBAPP_ENABLED=true`, refuses wildcard bind hosts and empty allowlists) displaying session, quota, conversations, workspace browser (sandboxed to `WEBAPP_BROWSE_ROOT`), model picker, and health. Validated via `Authorization: tma <initData>` HMAC-SHA256 using only the precomputed secret key, with rate limiting, Origin checks, CSP/security headers, and single-use delete nonces.
 - **Session Interruption (`/stop`)**:
-  - Interrupts running `agy` processes or cancels the active session.
-- **Remote Laptop Sleep (`/sleep`)**:
-  - Suspends the host laptop (`systemctl suspend` on Linux, `SetSuspendState` on Windows) directly from Telegram when you step away, with clear safety and wake-up guidance.
+  - Interrupts running `agy` print-mode runs (SIGTERM with captured-pgid SIGKILL escalation) or closes the active interactive/idle session.
 - **Diagnostic Screen Dump (`/debug`)**:
   - Dumps the raw PTY screen buffer to verify what the terminal is displaying.
 - **Native Telegram Command Menu**:
-  - Registers all commands with Telegram via `set_my_commands` so typing `/` or clicking the `[/]` button auto-populates the command list.
+  - Registers commands with Telegram via `set_my_commands` so typing `/` or clicking the `[/]` button auto-populates the command list.
 
 ---
 
 ### Security & Access Control
 
-- **Strict Chat ID Whitelist**:
-  - The `TELEGRAM_ALLOWED_CHAT_IDS` environment variable restricts access exclusively to authorized Telegram user IDs or group chats.
-  - Unauthenticated requests are silently ignored, preventing unauthorized access to your machine.
+- **Fail-Closed Allowlist & Private-Chat-Only Enforcement**:
+  - `TELEGRAM_ALLOWED_CHAT_IDS` is **required and fail-closed**: if empty, unset, or unparseable, everyone is denied and the bot refuses to start (exit code 1).
+  - Interactive bot handlers allow private chats only; inline queries check `from_user.id` against the same allowlist.
+- **Secret Isolation & Filtering**:
+  - `child_env()` strips all `TELEGRAM_*` variables from subprocess environments; a root logging filter redacts bot tokens and `tma` `initData` headers.
+  - Outbound artifact sends and inbound inbox downloads enforce workspace confinement (after symlink resolution), sensitive filename/extension blocking, and bounded content secret scanning.
 
 ---
 
@@ -163,15 +168,19 @@ antighram-bot/
 │   │   ├── print_mode.py            # stream-json runner, live quote preview, rate-limiting
 │   │   └── status.py                # Stream event to status text & tool indicator mapping
 │   ├── handlers/                    # Telegram command & callback handlers (by feature)
-│   │   ├── session_cmds.py          # /start /new /stop /sleep + text router
+│   │   ├── session_cmds.py          # /start /new /stop + stopped_message_generation + text router
 │   │   ├── workspace.py             # /workspaces /pwd /cd /default /set_default
 │   │   ├── browse.py                # /browse /volumes + br:* callbacks
 │   │   ├── shell.py                 # /sh desktop shell execution
 │   │   ├── modes.py                 # /help /interactive /plain /debug + permission buttons
 │   │   ├── models.py                # /model /models + model pickers
 │   │   ├── usage.py                 # /usage quota panel
-│   │   ├── conversations.py         # /conversations + resume
+│   │   ├── conversations.py         # /conversations + resume + /delete
+│   │   ├── inline.py                # Inline mode status/quota cards + guarded Ask agy
+│   │   ├── media.py                 # Photo/document forwarding to .antighram-inbox
 │   │   └── routing.py               # callback router + global error handler
+│   ├── health/                      # Service & host diagnostics
+│   │   └── health.py                # /health metrics probe & display
 │   ├── browse/                      # File browser components
 │   │   └── markup.py                # Interactive directory browser inline keyboard builder
 │   ├── conversation/                # Conversation state & tracking
@@ -179,22 +188,30 @@ antighram-bot/
 │   ├── models/                      # Model management
 │   │   └── models.py                # Model grouping, reasoning effort, inline selector
 │   ├── rendering/                   # Output formatting & media
-│   │   ├── images.py                # Image/artifact detector, MD5 deduplication, sender
+│   │   ├── images.py                # Artifact detector, confinement, secret filtering, sender
 │   │   ├── markdown.py              # Markdown to Telegram-safe HTML parser & footers
-│   │   └── text.py                  # ANSI stripper & 4096-char chunk splitter
+│   │   ├── text.py                  # Auth helper, ANSI stripper & chunk splitters
+│   │   └── thinking.py              # Native draft streaming (rich/plain/fallback bubble)
 │   ├── usage/                       # Quota & metrics
 │   │   └── usage.py                 # stream-json quota parser & ASCII progress bar renderer
+│   ├── webapp/                      # Optional Telegram Mini App dashboard server
+│   │   ├── auth.py                  # initData HMAC-SHA256 validation & delete nonces
+│   │   ├── ratelimit.py             # Trusted-proxy IP resolution & sliding-window limits
+│   │   └── server.py                # aiohttp API & whitelisted static asset server
 │   ├── workspace/                   # Workspace & filesystem tools
 │   │   ├── browse_token.py          # Ephemeral token mapping for long path callback data
 │   │   ├── history.py               # Workspace history tracking
+│   │   ├── markup.py                # Shared recent-workspaces markup builder
 │   │   ├── resolver.py              # Fuzzy path resolution & default workspace config
 │   │   └── volumes.py               # External drive & partition detection via lsblk
-│   ├── config.py                    # Environment variables, logging, constants
+│   ├── config.py                    # Environment variables, redaction, logging, constants
 │   ├── main.py                      # Application entrypoint & handler registration
 │   ├── process_manager.py           # Cross-platform bot subprocess lifecycle (GUI mode)
 │   ├── pty_compat.py                # Cross-platform PTY spawn (pexpect POSIX / ConPTY Windows)
-│   ├── session.py                   # ChatSession and InteractiveState dataclasses
+│   ├── session.py                   # ChatSession, InteractiveState, persistence, teardown
 │   └── state.py                     # Shared startup state (default workspace)
+├── webapp/static/                   # Vanilla HTML/CSS/JS Mini App UI
+├── tests/                           # unittest suite (artifacts, inline, media, thinking, webapp)
 ├── gui/                             # Desktop control-center package (CustomTkinter)
 │   ├── app_window.py                # AgyBotApp: tray icon, status/config/logs tabs
 │   ├── setup_wizard.py              # First-run credential wizard
@@ -272,7 +289,8 @@ Edit `.env` with your preferred editor:
 # Required: Bot token from @BotFather
 TELEGRAM_BOT_TOKEN="123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ"
 
-# Recommended: Your numeric Telegram chat ID (comma-separated if multiple)
+# Required (fail-closed): Your numeric Telegram chat ID (comma-separated if multiple)
+# If empty/unset, the bot refuses to start.
 TELEGRAM_ALLOWED_CHAT_IDS="123456789"
 
 # Optional: Path to agy binary (default: 'agy')
@@ -333,15 +351,36 @@ binaries to GitHub Releases.
 | Variable | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `TELEGRAM_BOT_TOKEN` | String | **Required** | Telegram bot token obtained from `@BotFather`. |
-| `TELEGRAM_ALLOWED_CHAT_IDS`| String | `""` (Open) | Comma-separated list of allowed user/chat IDs. Highly recommended. |
+| `TELEGRAM_ALLOWED_CHAT_IDS`| String | **Required** (fail-closed) | Comma-separated numeric chat/user IDs. Empty/invalid denies everyone and exits with code 1. |
 | `AGY_BIN` | String | `agy` | Command or absolute path to the `agy` binary. |
 | `AGY_DEFAULT_WORKSPACE` | String | `~/agy-server-workspace` | Default directory where `agy` runs if no workspace is active. |
-| `AGY_PRINT_TIMEOUT` | Integer| `300` | Timeout in seconds for `--output-format stream-json` runs. |
+| `AGY_PRINT_TIMEOUT` | Integer | `300` | Per-chunk inactivity timeout in seconds for print mode. |
+| `AGY_PRINT_TOTAL_TIMEOUT` | Integer | `1800` | Total wall-clock cap in seconds for one print-mode run. |
+| `AGY_SKIP_PERMISSIONS` | Bool | `1` | Passes `--dangerously-skip-permissions` in print mode; set `0` to opt out. |
+| `AGY_MEDIA_DOWNLOAD_TIMEOUT` | Integer | `120` | Timeout in seconds when fetching/streaming forwarded media. |
+| `AGY_BRAIN_DIR` | String | auto | Overrides brain dir (auto prefers `~/.gemini/antigravity-cli/brain`). |
+| `AGY_SESSION_STATE_FILE` | String | `~/.antighram-sessions.json` | Session persistence file path. |
+| `AGY_DISPLAY_TIMEZONE` | String | `America/New_York` | Timezone for inline quota reset times. |
+| `WEBAPP_ENABLED` | Bool | `false` | Enables the in-process Mini App dashboard server. |
+| `WEBAPP_BIND_HOST` | String | `100.117.122.120` | Explicit non-wildcard IP address for the Mini App server. |
+| `WEBAPP_PORT` | Integer | `8765` | Port for the Mini App server. |
+| `WEBAPP_URL` | String | `""` | Public HTTPS URL for `MenuButtonWebApp` and `/dashboard`. |
+| `WEBAPP_ORIGIN` | String | `""` | Allowed `Origin` header for non-GET Mini App API requests. |
+| `WEBAPP_TRUSTED_PROXY` | String | `""` | Reverse-proxy IP allowed to supply `X-Forwarded-For` / `X-Forwarded-Proto`. |
+| `WEBAPP_AUTH_MAX_AGE` | Integer | `3600` | Maximum allowed age (seconds) for Telegram `initData`. |
+| `WEBAPP_BROWSE_ROOT` | String | `~` | Directory confinement root for the Mini App workspace picker. |
 
-Persistent runtime settings are saved to:
+Persistent runtime settings are saved (mode `0600`) to:
 - Bot configuration: `~/.antighram-config.json`
+- Session state: `~/.antighram-sessions.json`
 - Recent workspaces: `~/.antighram-workspaces.json`
 - Conversation history: `~/.antighram-conversations.json`
+
+Run the test suite with:
+
+```bash
+.venv/bin/python -m unittest discover -s tests
+```
 
 ---
 
@@ -398,8 +437,11 @@ journalctl -u antighram.service -f
 
 | Command | Syntax | Description |
 | :--- | :--- | :--- |
+| `/health` | `/health` | Show service uptime, RSS, load, disk free space, and `agy` status. |
+| `/dashboard` | `/dashboard` | Send button to open the Mini App dashboard (when `WEBAPP_ENABLED=true` and `WEBAPP_URL` is HTTPS). |
 | `/new` | `/new` or `/newchat` | Reset conversation context and start a fresh session. |
 | `/conversations` | `/conversations` or `/history` | View recent conversations with prompt previews and resume buttons. |
+| `/delete` | `/delete [id-or-prefix]` | Permanently delete a saved conversation after confirmation. |
 | `/pwd` | `/pwd` | Display the current active workspace and default workspace. |
 | `/cd` | `/cd <path>` | Switch workspace (supports absolute, relative, `~`, and recent folder names). |
 | `/default` | `/default [path]` | Display or set the permanent default workspace. |
@@ -409,12 +451,11 @@ journalctl -u antighram.service -f
 | `/workspaces` | `/workspaces` | Display recent workspaces with one-tap switching buttons. |
 | `/sh` | `/sh <command>` | Execute a shell command (bash on POSIX, default shell on Windows) in the current workspace (60s timeout). |
 | `/models` | `/models` | Open the interactive model selector with reasoning effort options. |
-| `/model` | `/model <name>` | Switch the active AI model directly (e.g. `/model Claude 3.7 Sonnet`). |
+| `/model` | `/model <name>` | Switch the active AI model directly (e.g. `/model Claude 3.7 Sonnet`, or `/model reset`). |
 | `/usage` | `/usage` | Display live quota progress bars, percentages, and reset timers. |
 | `/interactive` | `/interactive` | Switch to live PTY interactive mode with inline permission approvals. |
 | `/plain` | `/plain` | Switch back to the default streaming print mode (`stream-json`). |
 | `/stop` | `/stop` | Interrupt active commands or abort running `agy` processes. |
-| `/sleep` | `/sleep` | Put the host computer to sleep (`systemctl suspend`). |
 | `/help` | `/help` | Display the interactive command guide with quick-action buttons. |
 | `/debug` | `/debug` | Dump the raw terminal screen buffer for diagnostic inspection. |
 

@@ -35,7 +35,6 @@ SPEC  = ROOT / "antighram_bot.spec"
 GREEN = "\033[32m"
 RED   = "\033[31m"
 CYAN  = "\033[36m"
-DIM   = "\033[2m"
 RESET = "\033[0m"
 
 def banner():

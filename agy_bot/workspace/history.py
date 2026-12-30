@@ -64,6 +64,7 @@ def save_workspace_history(
                 indent=2,
             )
 
+        os.chmod(tmp, 0o600)
         tmp.replace(
             WORKSPACE_HISTORY_FILE
         )

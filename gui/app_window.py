@@ -80,7 +80,6 @@ class AgyBotApp:
         self._window_visible = False
         self._tray_icon: Optional[TrayIcon] = None
         self._last_status = "stopped"
-        self._log_scroll_lock = False  # if user manually scrolled, pause auto-scroll
 
         # ── Build UI ──────────────────────────────────────────────────────
         self._build_ui()
@@ -97,10 +96,6 @@ class AgyBotApp:
 
     def _setup_tray(self) -> None:
         img_off = make_tray_image(running=False)
-
-        def on_left_click(icon, button):
-            # pystray fires this for left-click via the default= mechanism
-            self.root.after(0, self._toggle_window)
 
         self._tray_icon = TrayIcon(
             name=APP_ID,

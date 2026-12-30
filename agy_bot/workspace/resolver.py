@@ -28,14 +28,17 @@ def get_default_workspace() -> str:
     )
 
 
-def set_default_workspace(path: str) -> str:
+def set_default_workspace(path: str, create: bool = False) -> str:
     resolved = os.path.abspath(
         os.path.expanduser(path)
     )
-    os.makedirs(
-        resolved,
-        exist_ok=True,
-    )
+    if create:
+        os.makedirs(
+            resolved,
+            exist_ok=True,
+        )
+    elif not os.path.isdir(resolved):
+        raise FileNotFoundError(f"Directory does not exist: {resolved}")
     cfg = load_bot_config()
     cfg["default_workspace"] = resolved
     save_bot_config(cfg)
